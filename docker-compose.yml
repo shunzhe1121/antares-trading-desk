@@ -1,0 +1,30 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      args:
+        REGISTRY: ${ANTARES_REGISTRY:-docker.io}
+        PIP_INDEX_URL: ${ANTARES_PIP_INDEX_URL:-https://pypi.org/simple}
+    # Optional: deployment settings only (see env.example). Everything a user sets up lives on the settings page.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      ANTARES_DATA_DIR: /data
+      ANTARES_INBOX_DIR: /data/inbox
+    volumes:
+      - ./data:/data
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        BACKEND_URL: http://backend:8000
+        REGISTRY: ${ANTARES_REGISTRY:-docker.io}
+        NPM_REGISTRY: ${ANTARES_NPM_REGISTRY:-https://registry.npmjs.org/}
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    restart: unless-stopped

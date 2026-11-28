@@ -1,0 +1,347 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import { DEFAULT_LIMITS, dropToRatio, type Limits, yuan } from "@/components/desk/data";
+import { ModelPlate, PushPlate, SignalPlate } from "@/components/settings/Connections";
+import { Dot, Row } from "@/components/settings/parts";
+import { ActionButton, inputClass, Page, PageHead, Plate, Segmented, textInputClass } from "@/components/ui";
+import { send, useApi, type Margin } from "@/lib/api";
+import { applyColorConvention, type ColorConvention } from "@/lib/lab";
+import { type Lang, msg, setLang, t, useLang } from "@/lib/i18n";
+
+/** Drop zone drawn as an aperture: a dark disc with a thin ring of light that brightens when a file is over it. */
+function Aperture({ onFiles }: { onFiles: (f: FileList | null) => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const [over, setOver] = useState(false);
+  return (
+    <>
+      <button
+        onDragOver={(e) => {
+          e.preventDefault();
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          e.preventDefault();
+          setOver(false);
+          onFiles(e.dataTransfer.files);
+        }}
+        onClick={() => ref.current?.click()}
+        className="group relative grid size-[240px] shrink-0 place-items-center rounded-full"
+        aria-label={t("选择或拖入交割单文件")}
+      >
+        <span
+          className="absolute inset-0 rounded-full transition-all duration-500"
+          style={{
+            background: "radial-gradient(circle at 50% 50%, #000 58%, rgba(242,242,238,.05) 66%, transparent 71%)",
+            boxShadow: over
+              ? "0 0 0 1px rgba(242,242,238,.9), 0 0 50px 6px rgba(242,242,238,.35), inset 0 0 40px rgba(242,242,238,.25)"
+              : "0 0 0 1px rgba(242,242,238,.22), 0 -18px 50px -24px rgba(242,242,238,.6)",
+          }}
+        />
+        <span className="absolute inset-[18px] rounded-full border border-dashed border-line-2 transition-transform duration-[2s] group-hover:rotate-45" />
+        <span className="relative text-center">
+          <span className="block text-[17px] font-[650]">{over ? t("松手导入") : t("拖进来")}</span>
+          <span className="mt-1 block text-[12px] text-ink-3">{t("或点击选择文件")}</span>
+        </span>
+      </button>
+      <input ref={ref} type="file" multiple accept=".xls,.csv,.txt,.json" className="hidden" onChange={(e) => onFiles(e.target.files)} />
+    </>
+  );
+}
+
+/** The user's own limits: the daily loss cap (also the push rule) and the broker's margin lines, with what each means today. */
+function LimitsPlate() {
+  const { data, mutate } = useApi<Limits>("/api/settings");
+  const margin = useApi<{ margin: Margin; total_mv: number }>("/api/positions").data;
+  const [form, setForm] = useState({ loss: "", warn: "", call: "" });
+  useEffect(() => {
+    if (data) setForm({ loss: (data.daily_loss_pct * 100).toString(), warn: Math.round(data.margin_warn * 100).toString(), call: Math.round(data.margin_call * 100).toString() });
+  }, [data]);
+  const net = margin?.margin.net_asset ?? 0;
+  const lossYuan = (net * (Number(form.loss) || 0)) / 100;
+  const warnDrop = dropToRatio(margin?.margin, margin?.total_mv ?? 0, (Number(form.warn) || DEFAULT_LIMITS.margin_warn * 100) / 100);
+  const callDrop = dropToRatio(margin?.margin, margin?.total_mv ?? 0, (Number(form.call) || DEFAULT_LIMITS.margin_call * 100) / 100);
+  const field = (key: "loss" | "warn" | "call", unit: string) => (
+    <span className="relative block max-w-[280px]">
+      <input className={inputClass} inputMode="decimal" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
+      <span className="pointer-events-none absolute bottom-2.5 right-0 text-[14px] text-ink-3">{unit}</span>
+    </span>
+  );
+
+  return (
+    <Plate label={t("额度与两融")} help={t("日亏损上限和两融警戒线就是提醒页那两条推送线，两边改的是同一个数。平仓线按券商规定填。")} side>
+      <Row title={t("日亏损上限")} note={net ? t("按今天净资产约 {v} 元", { v: yuan(lossYuan) }) : undefined}>
+        {field("loss", t("% 净资产"))}
+      </Row>
+      <Row title={t("两融警戒线")} note={warnDrop !== null ? t("持仓再跌 {p}% 会碰到", { p: (warnDrop * 100).toFixed(1) }) : undefined}>
+        {field("warn", "%")}
+      </Row>
+      <Row
+        title={t("两融平仓线")}
+        note={callDrop !== null ? t("持仓再跌 {p}% 会碰到", { p: (callDrop * 100).toFixed(1) }) : undefined}
+        action={
+          <ActionButton
+            onAction={async () => {
+              await send("/api/settings", "PUT", { daily_loss_pct: Number(form.loss) / 100, margin_warn: Number(form.warn) / 100, margin_call: Number(form.call) / 100 });
+              await mutate();
+            }}
+          >
+            {t("保存")}
+          </ActionButton>
+        }
+      >
+        {field("call", "%")}
+      </Row>
+    </Plate>
+  );
+}
+
+const LANGS: { value: Lang; label: string }[] = [{ value: "zh", label: "中文" }, { value: "en", label: "English" }]; // i18n-ignore: each language names itself
+
+/** How the desk looks: gain/loss colours and the interface language. Stock, industry and data-source
+ *  names, and texts the backend writes (reviews, alerts, the weekly report), stay as they are. */
+function DisplayPlate() {
+  const { data, mutate } = useApi<Limits & { color_convention?: ColorConvention }>("/api/settings");
+  const conv = data?.color_convention ?? "cn";
+  const lang = useLang();
+  const pick = async (c: ColorConvention) => {
+    applyColorConvention(c);
+    await send("/api/settings", "PUT", { color_convention: c });
+    await mutate();
+  };
+  return (
+    <Plate label={t("显示")} side>
+      <Row
+        title={t("涨跌颜色")}
+        action={
+          <p className="flex gap-5 text-[18px] font-[700] tabular-nums">
+            <span className="text-up">+2.35%</span>
+            <span className="text-down">−1.80%</span>
+          </p>
+        }
+      >
+        <Segmented value={conv} onChange={pick} options={[{ value: "cn", label: t("红涨绿跌（A 股）") }, { value: "intl", label: t("绿涨红跌（国际）") }]} />
+      </Row>
+      <Row title={t("界面语言")}>
+        <Segmented value={lang} onChange={setLang} options={LANGS} />
+      </Row>
+    </Plate>
+  );
+}
+
+type SourceState = { name: string; ok_at: string | null; error: string | null; paused: boolean };
+
+/** Words in data-source status names (market/provider.status: "<feed> <site>"). */
+const SITE_WORD: Record<string, string> = { 东方财富: msg("东方财富"), 腾讯: msg("腾讯"), 新浪: msg("新浪"), 大盘: msg("大盘"), 涨跌分布: msg("涨跌分布"), 涨跌停池: msg("涨跌停池"), 板块: msg("板块"), 板块历史: msg("板块历史"), 所属行业: msg("所属行业") }; // i18n-ignore
+const siteName = (n: string) => n.split(" ").map((w) => (SITE_WORD[w] ? t(SITE_WORD[w]) : w)).join(" ");
+
+type MarketStatus = {
+  sources: { daily?: SourceState[]; quotes?: SourceState[]; market?: SourceState[] };
+  held: number;
+  with_history: number;
+  missing: string[];
+  refresh: { running: boolean; last_done: string | null };
+};
+
+/** Where this program's source lives. A modified copy run for other people should point this at its own source (AGPL-3.0, section 13). */
+const SOURCE_URL = "https://github.com/shunzhe1121/antares-trading-desk";
+
+/** Names the trade records carry without a stock code: without one there are no prices for it. */
+function MissingCodes() {
+  const { data, mutate } = useApi<{ name: string; trades: number }[]>("/api/codes/missing");
+  const [codes, setCodes] = useState<Record<string, string>>({});
+  const n = data?.length ?? 0;
+  // The rows arrive after the page has loaded, so the browser's own jump to #codes finds nothing yet.
+  useEffect(() => {
+    if (n && window.location.hash === "#codes") document.getElementById("codes")?.scrollIntoView({ block: "start" });
+  }, [n]);
+  if (!n) return null;
+  return (
+    <>
+      {(data ?? []).map((m, i) => (
+        <Row
+          key={m.name}
+          id={i === 0 ? "codes" : undefined}
+          title={m.name}
+          note={t("缺股票代码，{n} 笔成交", { n: m.trades })}
+          action={
+            <ActionButton
+              variant="tinted"
+              onAction={async () => {
+                await send("/api/codes", "POST", { name: m.name, code: codes[m.name] ?? "" });
+                await mutate();
+              }}
+            >
+              {t("保存")}
+            </ActionButton>
+          }
+        >
+          <input
+            className={textInputClass + " max-w-[200px] tabular-nums"}
+            inputMode="numeric"
+            maxLength={6}
+            placeholder={t("6 位代码")}
+            value={codes[m.name] ?? ""}
+            onChange={(e) => setCodes({ ...codes, [m.name]: e.target.value })}
+          />
+        </Row>
+      ))}
+    </>
+  );
+}
+
+/** Deletes imported trades and what was worked out from them; asks once more before doing it. */
+function ClearRow() {
+  const [asking, setAsking] = useState(false);
+  const [done, setDone] = useState<string | null>(null);
+  return (
+    <Row
+      title={t("清空交易数据")}
+      note={t("删掉导入的成交、资产快照、复盘和提醒记录；规则、计划卡和设置保留")}
+      action={
+        asking ? (
+          <>
+            <button onClick={() => setAsking(false)} className="px-2 text-[13px] text-ink-3 hover:text-ink">
+              {t("取消")}
+            </button>
+            <ActionButton
+              onAction={async () => {
+                const r = await send<Record<string, number>>("/api/data/clear", "POST", { confirm: "清空" }); // i18n-ignore: the server's confirmation word
+                setAsking(false);
+                setDone(t("已删除 {n} 笔成交", { n: r.trades ?? 0 }));
+              }}
+            >
+              {t("确认清空")}
+            </ActionButton>
+          </>
+        ) : (
+          <ActionButton variant="ghost" onAction={async () => setAsking(true)}>
+            {t("清空")}
+          </ActionButton>
+        )
+      }
+    >
+      {asking ? <p className="lit text-[13px] font-[650]">{t("删除后不能恢复，交割单可以重新导入")}</p> : done && <p className="text-[13px] text-ink-2">{done}</p>}
+    </Row>
+  );
+}
+
+/** Where prices come from and whether each site is answering, plus the jobs you can run by hand. */
+function DataPlate() {
+  const { data, mutate } = useApi<MarketStatus>("/api/market/status", 10_000);
+  const [weekly, setWeekly] = useState("");
+  const sources = (list?: SourceState[]) => (
+    <ul className="flex flex-wrap gap-x-7 gap-y-2 text-[13px]">
+      {(list ?? []).map((s) => (
+        <li key={s.name} className="flex items-center gap-2">
+          <Dot on={!!s.ok_at && !s.error} />
+          <span>{siteName(s.name)}</span>
+          <span className="text-ink-3">{s.paused ? t("暂停重试中") : s.error ? t("失败") : s.ok_at ? t("正常 {at}", { at: s.ok_at.slice(11, 16) }) : t("还没用到")}</span>
+        </li>
+      ))}
+      {!list?.length && <li className="text-ink-3">{t("没有联网行情（离线模式）")}</li>}
+    </ul>
+  );
+  return (
+    <Plate label={t("行情与数据")} side>
+      <Row title={t("日线")}>{sources(data?.sources.daily)}</Row>
+      <Row title={t("实时价")}>{sources(data?.sources.quotes)}</Row>
+      <Row title={t("大盘与板块")}>{sources(data?.sources.market)}</Row>
+      <Row
+        title={t("持仓日线")}
+        action={
+          <ActionButton
+            variant="tinted"
+            onAction={async () => {
+              await send("/api/prices/refresh", "POST");
+              await mutate();
+            }}
+          >
+            {t("立即更新行情")}
+          </ActionButton>
+        }
+      >
+        <p className="text-[13px] leading-6 text-ink-2">
+          {data ? (data.missing.length ? t("持仓 {n} 只，缺日线 {m} 只：{names}。缺的不计入当天盈亏。", { n: data.held, m: data.missing.length, names: data.missing.join(t("、")) }) : t("持仓 {n} 只，日线都齐了。", { n: data.held })) : t("读取中…")}
+          {data?.refresh.running && t(" 正在后台更新行情…")}
+        </p>
+      </Row>
+      <MissingCodes />
+      <Row title={t("扫描收件文件夹")} note={t("本机部署时，导入放进收件文件夹的文件")} action={<ActionButton variant="tinted" onAction={() => send("/api/sync", "POST")}>{t("同步")}</ActionButton>} />
+      <Row title={t("检查提醒规则")} note={t("越线的会推送")} action={<ActionButton variant="tinted" onAction={() => send("/api/alerts/check", "POST")}>{t("检查")}</ActionButton>} />
+      <Row
+        title={t("本周周报")}
+        note={t("周五推送的内容")}
+        action={
+          <ActionButton variant="tinted" onAction={async () => setWeekly((await send<{ text: string }>("/api/weekly", "GET")).text)}>
+            {t("预览")}
+          </ActionButton>
+        }
+      >
+        {weekly && <pre className="whitespace-pre-wrap rounded-[14px] border border-line-2 p-5 font-sans text-[14px] leading-7 tabular-nums">{weekly}</pre>}
+      </Row>
+      <ClearRow />
+      <Row
+        title={t("源代码")}
+        note="AGPL-3.0"
+        action={
+          <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="text-[13px] font-[650] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink">
+            GitHub
+          </a>
+        }
+      />
+    </Plate>
+  );
+}
+
+export default function Settings() {
+  const [log, setLog] = useState<string[]>([]);
+
+  const upload = async (files: FileList | null) => {
+    if (!files) return;
+    for (const f of Array.from(files)) {
+      const fd = new FormData();
+      fd.append("file", f);
+      try {
+        const r = await send<{ received: number; added: number; skipped: number }>("/api/import", "POST", fd);
+        setLog((l) => [t("{file}：读到 {r} 条，新增 {a}，重复跳过 {s}", { file: f.name, r: r.received, a: r.added, s: r.skipped }), ...l]);
+      } catch (e) {
+        setLog((l) => [`${f.name}: ${(e as Error).message}`, ...l]);
+      }
+    }
+  };
+
+  // In the order a new user sets things up: data in, own limits, where alerts go, the review model, then looks and upkeep.
+  return (
+    <Page>
+      <PageHead title={t("设置")} />
+      <div className="flex flex-col gap-16">
+        <Plate label={t("导入交割单")} help={t("券商导出的 .xls / .csv，或桥接任务的 .json。重复记录自动跳过。")} side>
+          <div className="flex flex-wrap items-center gap-10">
+            <Aperture onFiles={upload} />
+            <div className="min-w-[240px] flex-1">
+              {log.length ? (
+                <ul className="flex flex-col">
+                  {log.map((l, i) => (
+                    <li key={i} className="border-t border-line py-2.5 text-[13px] text-ink-2 first:border-0 first:pt-0">
+                      {l}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-[13px] text-ink-3">{t("还没有导入记录")}</p>
+              )}
+            </div>
+          </div>
+        </Plate>
+        <LimitsPlate />
+        <PushPlate />
+        <ModelPlate />
+        <DisplayPlate />
+        <DataPlate />
+        <SignalPlate />
+      </div>
+    </Page>
+  );
+}

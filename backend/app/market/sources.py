@@ -1,0 +1,382 @@
+"""Small, dependency-free fetchers for the public quote sites, each with real HTTP timeouts.
+
+Every source answers the same question in the same shape, and `Chain` tries them in order, skipping a
+source that keeps failing for a while. Eastmoney's history host is known to cut off scrapers, so daily
+closes come from Tencent first; live quotes come from Eastmoney first (one small request), then Tencent.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import time
+from datetime import date, datetime
+from typing import Callable
+
+import httpx
+
+log = logging.getLogger(__name__)
+
+TIMEOUT = httpx.Timeout(8.0, connect=3.0)
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"}
+
+
+def market_of(code: str) -> str:
+    """sh / sz / bj, by code prefix."""
+    if code.startswith(("6", "5", "9")):
+        return "sh"
+    if code.startswith(("4", "8")) or code.startswith("92"):
+        return "bj"
+    return "sz"
+
+
+def _num(v) -> float | None:
+    """Price fields carry NaN, 0 or '-' for suspended or not-yet-traded rows; treat those as missing."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) and f > 0 else None
+
+
+def _get(url: str, **params) -> httpx.Response:
+    r = httpx.get(url, params=params or None, headers=HEADERS, timeout=TIMEOUT, follow_redirects=True)
+    r.raise_for_status()
+    return r
+
+
+# ------------------------------------------------------------------ daily closes
+
+def tencent_daily(code: str, start: date, end: date) -> dict[date, float]:
+    sym = market_of(code) + code
+    count = min(2000, max(10, int((end - start).days * 0.75) + 10))
+    r = _get(f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,{start:%Y-%m-%d},{end:%Y-%m-%d},{count},")
+    node = ((r.json().get("data") or {}).get(sym) or {})
+    rows = node.get("day") or node.get("qfqday") or []
+    out = {}
+    for row in rows:
+        if isinstance(row, list) and len(row) >= 3:
+            d = date.fromisoformat(str(row[0])[:10])
+            if start <= d <= end and (c := _num(row[2])) is not None:
+                out[d] = c
+    return out
+
+
+def sina_daily(code: str, start: date, end: date) -> dict[date, float]:
+    sym = market_of(code) + code
+    count = min(1023, max(10, (date.today() - start).days + 10))
+    r = _get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData", symbol=sym, scale=240, ma="no", datalen=count)
+    out = {}
+    for row in r.json() or []:
+        d = date.fromisoformat(str(row.get("day"))[:10])
+        if start <= d <= end and (c := _num(row.get("close"))) is not None:
+            out[d] = c
+    return out
+
+
+def eastmoney_daily(code: str, start: date, end: date) -> dict[date, float]:
+    secid = f"{1 if market_of(code) == 'sh' else 0}.{code}"
+    r = _get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        secid=secid, fields1="f1", fields2="f51,f53", klt=101, fqt=0, beg=f"{start:%Y%m%d}", end=f"{end:%Y%m%d}", lmt=2000,
+        ut="fa5fd1943c7b386f172d6893dbfba10b",
+    )
+    out = {}
+    for line in ((r.json().get("data") or {}).get("klines") or []):
+        d_s, _, c_s = line.partition(",")
+        d = date.fromisoformat(d_s[:10])
+        if (c := _num(c_s.split(",")[0])) is not None:
+            out[d] = c
+    return out
+
+
+# ------------------------------------------------------------------ trading calendar
+# The days the Shanghai Composite has a bar are the trading days. One request covers years.
+
+def eastmoney_calendar(start: date, end: date) -> list[date]:
+    r = _get(
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get",
+        secid="1.000001", fields1="f1", fields2="f51", klt=101, fqt=0, beg=f"{start:%Y%m%d}", end=f"{end:%Y%m%d}", lmt=10000,
+        ut="fa5fd1943c7b386f172d6893dbfba10b",
+    )
+    return [date.fromisoformat(str(k)[:10]) for k in ((r.json().get("data") or {}).get("klines") or [])]
+
+
+def sina_calendar(start: date, end: date) -> list[date]:
+    count = min(1023, max(10, (date.today() - start).days + 10))  # the site serves at most ~4 years
+    r = _get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData", symbol="sh000001", scale=240, ma="no", datalen=count)
+    days = [date.fromisoformat(str(row.get("day"))[:10]) for row in (r.json() or [])]
+    return [d for d in days if start <= d <= end]
+
+
+def calendar_chain() -> Chain:
+    return Chain([Source("东方财富", eastmoney_calendar), Source("新浪", sina_calendar)])
+
+
+# ------------------------------------------------------------------ live quotes
+
+def eastmoney_quotes(codes: list[str]) -> dict[str, dict]:
+    if not codes:
+        return {}
+    secids = ",".join(f"{1 if market_of(c) == 'sh' else 0}.{c}" for c in codes)
+    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f18", secids=secids)
+    out = {}
+    for row in ((r.json().get("data") or {}).get("diff") or []):
+        if q := _quote(row.get("f2"), row.get("f18"), row.get("f14")):
+            out[str(row.get("f12"))] = q
+    return out
+
+
+def tencent_quotes(codes: list[str]) -> dict[str, dict]:
+    if not codes:
+        return {}
+    r = _get("https://qt.gtimg.cn/q=" + ",".join(market_of(c) + c for c in codes))
+    text = r.content.decode("gbk", errors="replace")
+    out = {}
+    for line in text.split(";"):
+        if '="' not in line:
+            continue
+        f = line.split('="', 1)[1].rstrip('"\n ').split("~")
+        if len(f) > 4 and (q := _quote(f[3], f[4], f[1])):
+            out[f[2]] = q
+    return out
+
+
+def _quote(price, prev, name) -> dict | None:
+    p, pc = _num(price), _num(prev)
+    if p is None:
+        return None
+    return {"price": p, "prev_close": pc or p, "pct": (p / pc - 1) if pc else 0.0, "name": name or ""}
+
+
+# ------------------------------------------------------------------ market-wide (indices, breadth, limit pools, boards)
+
+# Shown indices, in order. Breadth and turnover come from the all-share composites (上证指数 covers every
+# Shanghai share, 深证综指 every Shenzhen share, 北证50's counts cover the Beijing board).
+INDICES = [("000001", "1", "上证指数"), ("399001", "0", "深证成指"), ("399006", "0", "创业板指"), ("000688", "1", "科创50"), ("000300", "1", "沪深300"), ("899050", "0", "北证50")]
+BREADTH = [("000001", "1"), ("399106", "0"), ("899050", "0")]
+TURNOVER = ("000001", "399106")  # 两市成交额 = Shanghai + Shenzhen composites
+EM_EX_UT = "7eea3edcaed734bea9cbfc24409ed989"  # public token the limit-pool pages send
+
+
+def _int(v) -> int | None:
+    try:
+        return int(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def _float(v) -> float | None:
+    """Like _num but keeps zero and negative values (money flows)."""
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def _pct(v) -> float | None:
+    """Eastmoney sends percent points (1.23 = 1.23%) or '-' when there is no trade yet."""
+    f = _float(v)
+    return None if f is None else f / 100
+
+
+def em_indices() -> dict:
+    wanted = {c: m for c, m, _ in INDICES} | {c: m for c, m in BREADTH}
+    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f3,f6,f104,f105,f106", secids=",".join(f"{m}.{c}" for c, m in wanted.items()))
+    rows = {str(x.get("f12")): x for x in ((r.json().get("data") or {}).get("diff") or [])}
+    indices = []
+    for code, _, name in INDICES:
+        x = rows.get(code)
+        if x and _num(x.get("f2")) is not None:
+            indices.append({"code": code, "name": name, "price": _num(x.get("f2")), "pct": _pct(x.get("f3")) or 0.0})
+    counts = [(_int(rows.get(c, {}).get("f104")), _int(rows.get(c, {}).get("f105")), _int(rows.get(c, {}).get("f106"))) for c, _ in BREADTH]
+    breadth = None
+    if all(u is not None and d is not None for u, d, _ in counts):
+        breadth = {"up": sum(u for u, _, _ in counts), "down": sum(d for _, d, _ in counts), "flat": sum(f or 0 for _, _, f in counts)}
+    amounts = [_num(rows.get(c, {}).get("f6")) for c in TURNOVER]
+    return {"indices": indices, "breadth": breadth, "turnover": sum(amounts) if all(amounts) else None, "source": "东方财富"} if indices else {}
+
+
+def tencent_indices() -> dict:
+    """Fallback: index levels and turnover only (Tencent has no up / down counts)."""
+    syms = {c: ("sh" if m == "1" else "sz") + c for c, m, _ in INDICES} | {"399106": "sz399106"}
+    r = _get("https://qt.gtimg.cn/q=" + ",".join(syms.values()))
+    text = r.content.decode("gbk", errors="replace")
+    got = {}
+    for line in text.split(";"):
+        if '="' not in line:
+            continue
+        f = line.split('="', 1)[1].rstrip('"\n ').split("~")
+        if len(f) > 37:
+            got[f[2]] = f
+    indices = []
+    for code, _, name in INDICES:
+        f = got.get(code)
+        if f and (p := _num(f[3])) is not None:
+            pc = _num(f[4])
+            indices.append({"code": code, "name": name, "price": p, "pct": (p / pc - 1) if pc else 0.0})
+    amounts = [_num(got[c][37]) if c in got else None for c in TURNOVER]
+    turnover = sum(amounts) * 10_000 if all(amounts) else None  # field 37 is in 万元
+    return {"indices": indices, "breadth": None, "turnover": turnover, "source": "腾讯"} if indices else {}
+
+
+def em_distribution() -> dict[int, int]:
+    """How many shares moved by how much today. Keys -11..11: 11 = limit up, -11 = limit down, 0 = flat,
+    k = a move of up to k percent (10 = more than 9% but not sealed), -k the same downwards."""
+    r = _get("https://push2ex.eastmoney.com/getTopicZDFenBu", ut=EM_EX_UT, dpt="wz.ztzt")
+    out: dict[int, int] = {}
+    for item in ((r.json().get("data") or {}).get("fenbu") or []):
+        for k, v in item.items():
+            if (key := _int(k)) is not None and -11 <= key <= 11 and (n := _int(v)) is not None:
+                out[key] = n
+    return out
+
+
+POOLS = {"zt": ("getTopicZTPool", "fbt:asc"), "dt": ("getTopicDTPool", "fund:asc"), "zb": ("getTopicZBPool", "fbt:asc")}
+
+
+def em_limit_pool(kind: str, day: date) -> list[dict]:
+    """Shares that hit limit up (zt), limit down (dt) or touched limit up and opened again (zb) on `day`.
+    The site keeps a few weeks; an empty limit-up pool means no data for that day (a real trading day
+    always has some), while an empty limit-down pool can simply mean none."""
+    path, sort = POOLS[kind]
+    r = _get(f"https://push2ex.eastmoney.com/{path}", ut=EM_EX_UT, dpt="wz.ztzt", Pageindex=0, pagesize=1000, sort=sort, date=f"{day:%Y%m%d}")
+    data = r.json().get("data") or {}
+    out = []
+    for x in data.get("pool") or []:
+        out.append({
+            "code": str(x.get("c", "")),
+            "name": x.get("n") or "",
+            "pct": _pct(x.get("zdp")),
+            "streak": _int(x.get("lbc")) or (1 if kind == "zt" else 0),
+            "industry": x.get("hybk") or "",
+            "first_seal": _int(x.get("fbt")),
+            "breaks": _int(x.get("zbc")) or 0,
+        })
+    return out
+
+
+BOARD_FS = {"l1": "m:90+s:2", "l2": "m:90+s:4", "concept": "m:90+t:3"}
+
+
+def em_boards(level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
+    """Sector boards with today's change. l1 = 31 first-level industries, l2 = 128 second-level ones
+    (the level a share's own industry tag uses), concept = concept boards (pass `top` for the ends)."""
+    fields = "f12,f14,f3,f62,f104,f105,f128,f136,f140"
+    out: list[dict] = []
+    page = 1
+    while True:
+        r = _get("https://push2.eastmoney.com/api/qt/clist/get", pn=page, pz=100, po=0 if ascending else 1, np=1, fltt=2, invt=2, fid="f3", fs=BOARD_FS[level], fields=fields)
+        data = r.json().get("data") or {}
+        rows = data.get("diff") or []
+        for x in rows:
+            pct = _pct(x.get("f3"))
+            if pct is None:
+                continue
+            out.append({
+                "code": str(x.get("f12")),
+                "name": x.get("f14") or "",
+                "pct": pct,
+                "inflow": _float(x.get("f62")),
+                "up": _int(x.get("f104")),
+                "down": _int(x.get("f105")),
+                "leader": x.get("f128") if x.get("f128") not in (None, "-") else None,
+                "leader_pct": _pct(x.get("f136")),
+            })
+        total = _int(data.get("total")) or 0
+        if top is not None:  # one page holds plenty of ends, even with untraded boards skipped
+            return out[:top]
+        if not rows or page * 100 >= total or page >= 6:
+            return out
+        page += 1
+
+
+def em_board_history(code: str, days: int) -> list[tuple[date, float]]:
+    """A board's daily change for the last `days` trading days."""
+    r = _get("https://push2his.eastmoney.com/api/qt/stock/kline/get", secid=f"90.{code}", fields1="f1", fields2="f51,f53,f59", klt=101, fqt=0, end="20500101", lmt=days)
+    out = []
+    for row in ((r.json().get("data") or {}).get("klines") or []):
+        parts = str(row).split(",")
+        if len(parts) >= 3 and (p := _pct(parts[2])) is not None:
+            out.append((date.fromisoformat(parts[0]), p))
+    return out
+
+
+def em_industries(codes: list[str]) -> dict[str, str]:
+    """Each share's second-level industry name, as used by the l2 boards."""
+    if not codes:
+        return {}
+    secids = ",".join(f"{1 if market_of(c) == 'sh' else 0}.{c}" for c in codes)
+    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f100", secids=secids)
+    return {str(x.get("f12")): x["f100"] for x in ((r.json().get("data") or {}).get("diff") or []) if x.get("f100") not in (None, "", "-")}
+
+
+# ------------------------------------------------------------------ chain
+
+class Source:
+    def __init__(self, name: str, fn: Callable):
+        self.name, self.fn = name, fn
+        self.fails = 0
+        self.paused_until = 0.0
+        self.last_ok: str | None = None
+        self.last_error: str | None = None
+
+    def status(self) -> dict:
+        paused = self.paused_until > time.monotonic()
+        return {"name": self.name, "ok_at": self.last_ok, "error": self.last_error, "paused": paused}
+
+
+class Chain:
+    """Try sources in order. A source that raises three times in a row is skipped for `cooldown` seconds.
+    An empty answer is not a failure (the code may simply not exist there); the next source is tried."""
+
+    def __init__(self, sources: list[Source], cooldown: float = 600.0):
+        self.sources = sources
+        self.cooldown = cooldown
+
+    def __call__(self, *args):
+        for s in self.sources:
+            if s.paused_until > time.monotonic():
+                continue
+            try:
+                res = s.fn(*args)
+            except Exception as exc:  # network, block, or a changed response
+                s.fails += 1
+                s.last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
+                if s.fails >= 3:
+                    s.paused_until = time.monotonic() + self.cooldown
+                    s.fails = 0
+                    log.warning("source %s paused for %ss: %s", s.name, self.cooldown, s.last_error)
+                continue
+            s.fails = 0
+            if res:
+                s.last_ok = datetime.now().isoformat(timespec="seconds")
+                s.last_error = None
+                return res
+        return {}
+
+    def status(self) -> list[dict]:
+        return [s.status() for s in self.sources]
+
+
+def daily_chain() -> Chain:
+    return Chain([Source("腾讯", tencent_daily), Source("新浪", sina_daily), Source("东方财富", eastmoney_daily)])
+
+
+def quote_chain() -> Chain:
+    return Chain([Source("东方财富", eastmoney_quotes), Source("腾讯", tencent_quotes)], cooldown=120.0)
+
+
+def index_chain() -> Chain:
+    return Chain([Source("东方财富", em_indices), Source("腾讯", tencent_indices)], cooldown=120.0)
+
+
+def market_chains() -> dict[str, Chain]:
+    """One chain per market-wide question; each has a single public source today."""
+    return {
+        "distribution": Chain([Source("东方财富", em_distribution)], cooldown=120.0),
+        "pool": Chain([Source("东方财富", em_limit_pool)], cooldown=120.0),
+        "boards": Chain([Source("东方财富", em_boards)], cooldown=120.0),
+        "board_history": Chain([Source("东方财富", em_board_history)]),
+        "industries": Chain([Source("东方财富", em_industries)]),
+    }

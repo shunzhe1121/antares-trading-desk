@@ -1,0 +1,225 @@
+@import "tailwindcss";
+
+/* Design plan — "Observatory": the desk is an instrument for watching your own money in the dark.
+   Pure black, everything drawn in white light: hairline scales, luminous readouts, big expanded numerals.
+   Colour carries one meaning only. Red / green = money (A-share: red gain, green loss), on P&L numbers and
+   the marks that plot P&L. Gold = time, used only by the equity river on the review page.
+   Buttons, switches, states and warnings are white light at different strengths, never colour.
+   One big effect per page; everything around it stays quiet. */
+:root {
+  --bg: #000000;
+  --ink: #f2f2ee;
+  --ink-2: rgba(242, 242, 238, 0.58);
+  --ink-3: rgba(242, 242, 238, 0.34);
+  --line: rgba(242, 242, 238, 0.1);
+  --line-2: rgba(242, 242, 238, 0.2);
+  --surface: rgba(242, 242, 238, 0.035);
+  --up: #ff6347; /* tomato */
+  --down: #2bd67b;
+  --gold: #f0c46c;
+  /* legacy names still used by a few components */
+  --card: #0d0d0d;
+  --card-2: #161616;
+  --card-3: #262626;
+  --sep: var(--line);
+  --label: var(--ink);
+  --label-2: var(--ink-2);
+  --label-3: var(--ink-3);
+  --fill: rgba(242, 242, 238, 0.1);
+  --accent: var(--ink);
+  --blue: var(--ink);
+  --font-body: "Mona Sans Variable", "Noto Sans SC Variable", -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+  color-scheme: dark;
+}
+
+/* International convention (settings → 涨跌颜色): gains green, losses red. */
+:root[data-colors="intl"] {
+  --up: #2bd67b;
+  --down: #ff6347;
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-card: var(--card);
+  --color-card-2: var(--card-2);
+  --color-card-3: var(--card-3);
+  --color-sep: var(--sep);
+  --color-label: var(--label);
+  --color-label-2: var(--label-2);
+  --color-label-3: var(--label-3);
+  --color-fill: var(--fill);
+  --color-accent: var(--accent);
+  --color-up: var(--up);
+  --color-down: var(--down);
+  --color-blue: var(--blue);
+  --color-ink: var(--ink);
+  --color-ink-2: var(--ink-2);
+  --color-ink-3: var(--ink-3);
+  --color-line: var(--line);
+  --color-line-2: var(--line-2);
+  --color-surface: var(--surface);
+  --color-gold: var(--gold);
+  --font-sans: var(--font-body);
+}
+
+html,
+body {
+  background: var(--bg);
+  color: var(--label);
+  font-family: var(--font-body);
+  letter-spacing: -0.01em;
+}
+
+body {
+  min-height: 100dvh;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Numbers: Mona Sans with tabular figures, set wide so they read like instrument readouts. */
+.num {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum";
+  letter-spacing: -0.01em;
+}
+.readout {
+  font-variant-numeric: tabular-nums;
+  font-stretch: 118%;
+  font-weight: 760;
+  letter-spacing: -0.025em;
+  line-height: 0.95;
+}
+/* Luminous: things that are "on" give off a little light. */
+.lit {
+  text-shadow: 0 0 18px rgba(242, 242, 238, 0.35);
+}
+
+h1,
+h2,
+h3 {
+  text-wrap: balance;
+}
+
+:focus-visible {
+  outline: 1.5px solid var(--ink);
+  outline-offset: 2px;
+  border-radius: 8px;
+}
+
+/* Hairline separators like UIKit (0.5px on retina). */
+.hairline {
+  border-color: var(--sep);
+  border-width: 0;
+  border-top-width: 0.5px;
+}
+
+.material {
+  background: rgba(22, 22, 24, 0.72);
+  backdrop-filter: saturate(180%) blur(24px);
+  -webkit-backdrop-filter: saturate(180%) blur(24px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Prototype directions (/lab) */
+:root {
+  --lab-font: "Mona Sans Variable", "Noto Sans SC Variable", system-ui, sans-serif;
+}
+@keyframes sc-breathe {
+  0%, 100% { opacity: 0.32; }
+  50% { opacity: 0.62; }
+}
+.sc-breathe { animation: sc-breathe 4.5s ease-in-out infinite; }
+@keyframes star-breathe {
+  0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.85; }
+  50% { transform: translate(-50%, -50%) scale(1.06); opacity: 1; }
+}
+.star-breathe { animation: star-breathe 6s ease-in-out infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .sc-breathe, .star-breathe { animation: none; }
+}
+
+/* Holdings orbit: the wordmark drifts sideways behind the ring. */
+@keyframes orbit-marquee {
+  from { transform: translateX(0); }
+  to { transform: translateX(-50%); }
+}
+.orbit-marquee { animation: orbit-marquee 60s linear infinite; }
+@media (prefers-reduced-motion: reduce) {
+  .orbit-marquee { animation: none; }
+}
+
+/* Archive star trails: each round is exposed onto the dial in time order, like a long-exposure photo developing. */
+@keyframes trail-in {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+@keyframes trail-dot {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.trail-in { stroke-dasharray: 1; animation: trail-in 0.7s cubic-bezier(0.16, 1, 0.3, 1) both; }
+.trail-dot { animation: trail-dot 0.4s ease-out both; }
+@media (prefers-reduced-motion: reduce) {
+  .trail-in, .trail-dot { animation: none; stroke-dasharray: none; }
+}
+
+/* Market spectrum: the bars rise from the baseline, the middle first, out to the limits. */
+@keyframes spectrum-rise {
+  from { transform: scaleY(0); }
+  to { transform: scaleY(1); }
+}
+.spectrum-bar { transform-origin: bottom; animation: spectrum-rise 0.9s cubic-bezier(0.16, 1, 0.3, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .spectrum-bar { animation: none; }
+}
+
+/* A drawn holding card landing: one light sweep across its face and one ripple out from under it. */
+@keyframes card-glint {
+  from { transform: translateX(-120%) skewX(-18deg); opacity: 0; }
+  20% { opacity: 1; }
+  to { transform: translateX(320%) skewX(-18deg); opacity: 0; }
+}
+@keyframes card-ripple {
+  from { transform: translate(-50%, -50%) scale(0.9); opacity: 0.8; }
+  to { transform: translate(-50%, -50%) scale(1.45); opacity: 0; }
+}
+.card-glint {
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.22) 45%, rgba(255, 255, 255, 0.5) 50%, rgba(255, 255, 255, 0.22) 55%, transparent);
+  animation: card-glint 0.9s cubic-bezier(0.3, 0, 0.2, 1) 0.05s both;
+}
+.card-ripple { animation: card-ripple 0.8s cubic-bezier(0.2, 0.7, 0.2, 1) both; }
+@media (prefers-reduced-motion: reduce) {
+  .card-glint, .card-ripple { animation: none; opacity: 0; }
+}
+
+/* A chapter: the next part of a page grows from a rounded inset until it fills the window as you scroll to
+   it. Tied to the scroll position (runs on the compositor), so it never makes you wait. At most one per
+   page; browsers without scroll-driven animations show it full size. */
+@keyframes chapter-grow {
+  from { transform: scale(0.86); border-radius: 40px; }
+  to { transform: scale(1); border-radius: 0; }
+}
+@supports (animation-timeline: view()) {
+  @media (prefers-reduced-motion: no-preference) {
+    .chapter {
+      animation: chapter-grow linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 100%; /* from its top entering at the bottom to its top reaching the top */
+      transform-origin: 50% 0%;
+    }
+  }
+}
+
+/* A gauge's lit arc draws itself to the reading once, when it is first seen. */
+.sweep { transition: stroke-dashoffset 1.1s cubic-bezier(0.2, 0.7, 0.2, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .sweep { transition: none; }
+}

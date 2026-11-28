@@ -1,0 +1,79 @@
+from datetime import date
+
+from app.importers import merge_rows, parse_bridge_snapshot, parse_broker_export
+from app.importers.broker_export import classify
+
+HEADER = "成交日期\t证券代码\t证券名称\t操作\t成交数量\t成交均价\t成交金额\t发生金额\t手续费\t印花税\t其他杂费\t股份余额\n"
+
+
+def tsv(lines: list[str]) -> bytes:
+    return (HEADER + "\n".join(lines) + "\n").encode("gbk")
+
+
+def test_classify_common_operations():
+    assert classify("证券买入", -100) == "BUY"
+    assert classify("证券卖出", 100) == "SELL"
+    assert classify("银行转证券", 1000) == "DEPOSIT"
+    assert classify("证券转银行", -1000) == "WITHDRAW"
+    assert classify("银行返回码[0000]返回信息[交易成功]|转账成功", 500) == "DEPOSIT"
+    assert classify("深圳融资融券担保品转出", 0) == "SHARE_OUT"
+    assert classify("偿还融资利息", -3) == "INTEREST"
+    assert classify("上海融资负债偿还", -100) == "MARGIN_REPAY"
+    assert classify("通用回购逆回购", -1000) == "IGNORE"
+    assert classify("股息红利差异扣税", -5) == "TAX"
+
+
+def test_newest_first_export_is_replayed_in_order_and_unfilled_orders_skipped():
+    data = tsv([
+        "20260804\t123280\t新代码\t证券买入\t10000\t0.000\t0\t0\t0\t0\t0\t0",
+        "20260408\t159202\t恒指互联\t证券卖出\t10000\t0.915\t9150\t9149\t1\t0\t0\t0",
+        "20260408\t159202\t恒指互联\t证券买入\t10000\t0.910\t9100\t-9101\t1\t0\t0\t10000",
+        "20260408\t159202\t恒指互联\t证券卖出\t10000\t0.912\t9120\t9119\t1\t0\t0\t0",
+        "20260407\t159202\t恒指互联\t证券买入\t10000\t0.885\t8850\t-8851\t1\t0\t0\t10000",
+    ])
+    rows = parse_broker_export(data)
+    assert [r.kind for r in rows] == ["BUY", "SELL", "BUY", "SELL"]  # chronological, bond subscription dropped
+    assert rows[0].trade_date == date(2026, 4, 7)
+
+
+def test_merge_keeps_legit_identical_fills_but_drops_cross_source_duplicates():
+    one = tsv(["20260105\t600000\t浦发银行\t证券卖出\t100\t10.00\t1000\t995\t5\t0\t0\t0"] * 4)
+    other = tsv(["20260105\t600000\t浦发银行\t证券卖出\t100\t10.00\t1000\t995\t5\t0\t0\t0"] * 2)
+    merged = merge_rows(parse_broker_export(one), parse_broker_export(other))
+    assert len(merged) == 4
+
+
+def test_bridge_snapshot_parsing():
+    rows, meta = parse_bridge_snapshot({
+        "as_of": "2026-01-06",
+        "account": {"total_asset": 100000.0, "total_liability": 20000.0, "available_funds": -5000.0},
+        "trades": [
+            {"accountType": "2", "stockCode": "600000", "stockName": "浦发银行", "entryPrice": "10.50", "entryCount": "200",
+             "entryMoney": "2100.0", "entryDate": "2026-01-06", "opName": "卖出", "feeTotal": "0.0"},
+            {"accountType": "2", "stockCode": "601398", "stockName": "工商银行", "entryMoney": "30.0", "entryDate": "2026-01-05",
+             "opName": "派息", "remark": "每10股股息3元"},
+        ],
+    })
+    assert rows[0].kind == "SELL" and rows[0].qty == 200 and rows[0].cash_delta == 2100.0
+    assert rows[1].kind == "DIVIDEND" and rows[1].cash_delta == 30.0
+    assert meta["total_liability"] == 20000.0 and meta["as_of"] == date(2026, 1, 6)
+
+
+def test_name_only_margin_rows_match_coded_rows_from_another_source(app_env):
+    """A margin export without codes and the investment-ledger feed must not double count one fill."""
+    from datetime import date as _d
+
+    from app import services
+    from app.db import session_scope
+    from app.importers.common import NormalizedRow
+
+    def row(code):
+        return NormalizedRow(trade_date=_d(2026, 9, 8), kind="BUY", code=code, name="海光信息", qty=200, price=241.67,
+                             amount=48334, cash_delta=-48334, source="x")
+
+    with session_scope() as s:
+        user = services.get_user(s)
+        first = services.import_rows(s, user, [row("")])
+        second = services.import_rows(s, user, [row("688041")])
+        assert first["added"] == 1 and second["added"] == 0
+        assert [e["code"] for e in services.load_events(s, user)] == ["688041"]
