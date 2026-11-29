@@ -88,6 +88,10 @@ cd frontend && npm install && npm run dev
 - 发现 bug、想要新功能：提 [Issue](https://github.com/shunzhe1121/antares-trading-desk/issues)。
 - 不提供一对一的安装和使用支持；需要的话可以付费代部署，在 Issue 里留言联系。
 
+## 请我喝杯咖啡
+
+这个项目免费开源，花掉的主要是下班时间和 AI 工具的订阅费。觉得它帮你省了事，可以在[爱发电](https://ifdian.net/a/shunzhe1121)请我喝杯咖啡，赞助的朋友会写进本页的致谢名单。
+
 ## 许可证
 
 [AGPL-3.0](LICENSE)。可以自由使用、修改和分发；如果你改了代码并拿来给别人提供服务，也要把改过的代码公开。
