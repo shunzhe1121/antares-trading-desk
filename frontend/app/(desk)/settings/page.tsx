@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { DEFAULT_LIMITS, dropToRatio, type Limits, yuan } from "@/components/desk/data";
 import { openMissingCodes, type MissingCode } from "@/components/desk/MissingCodes";
 import { ModelPlate, PushPlate, SignalPlate } from "@/components/settings/Connections";
-import { Dot, Row } from "@/components/settings/parts";
+import { Dot, Folded, Row } from "@/components/settings/parts";
 import { ActionButton, inputClass, Page, PageHead, Plate, Segmented } from "@/components/ui";
 import { send, useApi, type Margin } from "@/lib/api";
 import { applyColorConvention, type ColorConvention } from "@/lib/lab";
@@ -71,7 +71,7 @@ function LimitsPlate() {
   );
 
   return (
-    <Plate label={t("额度与两融")} help={t("日亏损上限和两融警戒线就是提醒页那两条推送线，两边改的是同一个数。平仓线按券商规定填。")} side>
+    <Plate label={t("额度与两融")} help={t("日亏损上限和两融警戒线就是提醒页那两条推送线，两边改的是同一个数。平仓线按券商规定填。")}>
       <Row title={t("日亏损上限")} note={net ? t("按今天净资产约 {v} 元", { v: yuan(lossYuan) }) : undefined}>
         {field("loss", t("% 净资产"))}
       </Row>
@@ -112,17 +112,15 @@ function DisplayPlate() {
     await mutate();
   };
   return (
-    <Plate label={t("显示")} side>
-      <Row
-        title={t("涨跌颜色")}
-        action={
-          <p className="flex gap-5 text-[18px] font-[700] tabular-nums">
+    <Plate label={t("显示")}>
+      <Row title={t("涨跌颜色")}>
+        <div className="flex flex-wrap items-center gap-x-6 gap-y-3">
+          <Segmented value={conv} onChange={pick} options={[{ value: "cn", label: t("红涨绿跌（A 股）") }, { value: "intl", label: t("绿涨红跌（国际）") }]} />
+          <p className="flex gap-4 text-[16px] font-[700] tabular-nums">
             <span className="text-up">+2.35%</span>
             <span className="text-down">−1.80%</span>
           </p>
-        }
-      >
-        <Segmented value={conv} onChange={pick} options={[{ value: "cn", label: t("红涨绿跌（A 股）") }, { value: "intl", label: t("绿涨红跌（国际）") }]} />
+        </div>
       </Row>
       <Row title={t("界面语言")}>
         <Segmented value={lang} onChange={setLang} options={LANGS} />
@@ -201,7 +199,7 @@ function DataPlate() {
     </ul>
   );
   return (
-    <Plate label={t("行情与数据")} side>
+    <Plate label={t("行情与数据")}>
       <Row title={t("日线")}>{sources(data?.sources.daily)}</Row>
       <Row title={t("实时价")}>{sources(data?.sources.quotes)}</Row>
       <Row title={t("大盘与板块")}>{sources(data?.sources.market)}</Row>
@@ -224,6 +222,8 @@ function DataPlate() {
           {data?.refresh.running && t(" 正在后台更新行情…")}
         </p>
       </Row>
+      <div className="border-t border-line py-5">
+      <Folded done summary={t("同步收件文件夹、检查提醒、预览周报、清空交易数据")} openLabel={t("展开")}>
       <Row title={t("扫描收件文件夹")} note={t("本机部署时，导入放进收件文件夹的文件")} action={<ActionButton variant="tinted" onAction={() => send("/api/sync", "POST")}>{t("同步")}</ActionButton>} />
       <Row title={t("检查提醒规则")} note={t("越线的会推送")} action={<ActionButton variant="tinted" onAction={() => send("/api/alerts/check", "POST")}>{t("检查")}</ActionButton>} />
       <Row
@@ -238,6 +238,8 @@ function DataPlate() {
         {weekly && <pre className="whitespace-pre-wrap rounded-[14px] border border-line-2 p-5 font-sans text-[14px] leading-7 tabular-nums">{weekly}</pre>}
       </Row>
       <ClearRow />
+      </Folded>
+      </div>
       <Row
         title={t("源代码")}
         note="AGPL-3.0"
@@ -271,12 +273,13 @@ export default function Settings() {
     if (missing) openMissingCodes(); // ask for the codes now, not somewhere further down this page
   };
 
-  // In the order a new user sets things up: data in, own limits, where alerts go, the review model, then looks and upkeep.
+  // In the order a new user sets things up: data in, own limits, where alerts go, the model, then looks and upkeep.
   return (
     <Page>
       <PageHead title={t("设置")} />
-      <div className="flex flex-col gap-16">
-        <Plate label={t("导入交割单")} help={t("券商导出的 .xls / .csv，或桥接任务的 .json。重复记录自动跳过。")} side>
+      {/* Two columns on wide screens, filled top to bottom; a group never splits across them. */}
+      <div className="gap-x-16 xl:columns-2 [&>*]:mb-16 [&>*]:break-inside-avoid">
+        <Plate label={t("导入交割单")} help={t("券商导出的 .xls / .csv，或桥接任务的 .json。重复记录自动跳过。")}>
           <div className="flex flex-wrap items-center gap-10">
             <Aperture onFiles={upload} />
             <div className="min-w-[240px] flex-1">

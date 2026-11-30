@@ -5,11 +5,12 @@
    interface explains how to do something: connecting an outside service, folded away until asked for. */
 import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import { t } from "@/lib/i18n";
 
 export function Row({ title, note, children, action }: { title: ReactNode; note?: ReactNode; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div className="grid gap-x-8 gap-y-3 border-t border-line py-5 first:border-0 first:pt-0 md:grid-cols-[180px_minmax(0,1fr)_auto] md:items-start">
+    <div className="grid gap-x-8 gap-y-3 border-t border-line py-5 first:border-0 first:pt-0 md:grid-cols-[150px_minmax(0,1fr)_auto] md:items-start">
       <div className="min-w-0 md:pt-2">
         <p className="text-[15px] font-[600]">{title}</p>
         {note && <p className="mt-0.5 text-[12px] leading-5 text-ink-3">{note}</p>}
@@ -17,6 +18,35 @@ export function Row({ title, note, children, action }: { title: ReactNode; note?
       <div className="min-w-0">{children}</div>
       {action && <div className="flex flex-wrap items-center gap-2 md:justify-self-end">{action}</div>}
     </div>
+  );
+}
+
+/** A group that folds to one summary line once it is set up, so finished settings stop taking the page.
+ *  It folds again by itself when `saved` changes, i.e. right after the connection itself is saved (not when a
+ *  switch inside is flipped). */
+export function Folded({ done, summary, saved = "", openLabel, children }: { done: boolean; summary: ReactNode; saved?: string; openLabel?: string; children: ReactNode }) {
+  const [open, setOpen] = useState(!done);
+  useEffect(() => setOpen(!done), [done, saved]);
+  if (!open)
+    return (
+      <div className="flex items-center justify-between gap-6">
+        <div className="min-w-0 text-[13px] leading-6 text-ink-2">{summary}</div>
+        <button onClick={() => setOpen(true)} className="shrink-0 text-[13px] font-[650] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink">
+          {openLabel ?? t("修改")}
+        </button>
+      </div>
+    );
+  return (
+    <>
+      {children}
+      {done && (
+        <div className="mt-2 flex justify-end">
+          <button onClick={() => setOpen(false)} className="text-[13px] font-[650] text-ink-3 underline decoration-line-2 underline-offset-4 hover:text-ink">
+            {t("收起")}
+          </button>
+        </div>
+      )}
+    </>
   );
 }
 

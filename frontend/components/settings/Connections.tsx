@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import { ActionButton, Plate, Segmented, Switch, textInputClass } from "@/components/ui";
 import { send, useApi, type ConnectionsState } from "@/lib/api";
 import { msg, t } from "@/lib/i18n";
-import { Dot, Guide, Row } from "./parts";
+import { Dot, Folded, Guide, Row } from "./parts";
 
 /* ---------------------------------------------------------------- push robots */
 
@@ -90,7 +90,17 @@ export function PushPlate() {
     await mutate();
   };
   return (
-    <Plate label={t("推送")} help={t("盘中越线的提醒、北京时间每个交易日 15:40 的收盘复盘、每周五的周报会推到这里。每条提醒每天最多推一次。")} side>
+    <Plate label={t("推送")} help={t("盘中越线的提醒、北京时间每个交易日 15:40 的收盘复盘、每周五的周报会推到这里。每条提醒每天最多推一次。")}>
+      <Folded
+        done={any}
+        saved={`${data?.wecom.hint}|${data?.feishu.hint}`}
+        summary={[
+          data?.wecom.set && t("企业微信 {hint}", { hint: data.wecom.hint ?? "" }),
+          data?.feishu.set && t("飞书 {hint}", { hint: data.feishu.hint ?? "" }),
+          t("收盘复盘{state}", { state: data?.push.close_review ? t("开") : t("关") }),
+          t("周报{state}", { state: data?.push.weekly ? t("开") : t("关") }),
+        ].filter(Boolean).join(" · ")}
+      >
       <WebhookRow field="wecom" title={t("企业微信群机器人")} state={data?.wecom} placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" steps={WECOM_STEPS} onSaved={mutate} />
       <WebhookRow field="feishu" title={t("飞书群机器人")} state={data?.feishu} placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" steps={FEISHU_STEPS} onSaved={mutate} />
       <Row title={t("收盘复盘")} note={t("北京时间每个交易日 15:40")} action={<Switch on={data?.push.close_review ?? true} onChange={(v) => flip("push_close_review", v)} label={t("收盘复盘")} />} />
@@ -114,6 +124,7 @@ export function PushPlate() {
       >
         <p className="text-[13px] text-ink-3">{any ? t("发到上面填好的群里") : t("先填一个机器人地址")}</p>
       </Row>
+      </Folded>
     </Plate>
   );
 }
@@ -173,8 +184,8 @@ export function ModelPlate() {
 
   return (
     <Plate
-      label={t("收盘复盘模型")}
-      help={t("北京时间每个交易日 15:40 用它写收盘复盘。启用后会把当天的成交、盈亏、提醒和大盘数字发给这个服务，不含账号；回答里出现操作建议会换成按规则写的版本。费用由服务商按用量收取。")}
+      label={t("大模型")}
+      help={t("用来写收盘复盘（北京时间每个交易日 15:40）。启用后会把当天的成交、盈亏、提醒和大盘数字发给这个服务，不含账号；回答里出现操作建议会换成按规则写的版本。费用由服务商按用量收取。")}
       aside={
         llm && (
           <span className={clsx("flex items-center gap-2 text-[12px]", llm.ready ? "text-ink" : "text-ink-3")}>
@@ -183,8 +194,8 @@ export function ModelPlate() {
           </span>
         )
       }
-      side
     >
+      <Folded done={!!llm?.ready} saved={`${llm?.base_url}|${llm?.model}|${llm?.key_hint}`} summary={[presetOf(llm?.base_url) && t(PRESETS.find((p) => p.id === presetOf(llm?.base_url))!.name), llm?.model, llm?.key_set && `Key ${llm.key_hint ?? ""}`].filter(Boolean).join(" · ")}>
       <Row title={t("服务")}>
         <div className="flex flex-wrap gap-1.5">
           {PRESETS.map((p) => (
@@ -252,6 +263,7 @@ export function ModelPlate() {
       >
         <p className="text-[13px] text-ink-3">{test ?? (llm?.ready ? t("保存的设置会在每天收盘后用") : t("填好后先保存，再测试"))}</p>
       </Row>
+      </Folded>
     </Plate>
   );
 }
@@ -280,7 +292,7 @@ export function SignalPlate() {
   // Most people never run a strategy program: until a key exists this is one quiet row at the end of the page.
   if (data && !set && !fresh)
     return (
-      <Plate label={t("量化信号")} help={t("自己的程序（QMT、PTrade、脚本）把信号发到这个地址，Antares 推送到你的群里，只提醒，不下单。")} side>
+      <Plate label={t("量化信号")} help={t("自己的程序（QMT、PTrade、脚本）把信号发到这个地址，Antares 推送到你的群里，只提醒，不下单。")}>
         <Row
           title={t("信号接口")}
           note={t("给自己写的量化程序用")}
@@ -298,7 +310,7 @@ export function SignalPlate() {
       </Plate>
     );
   return (
-    <Plate label={t("量化信号")} help={t("自己的程序（QMT、PTrade、脚本）把信号发到这个地址，Antares 推送到你的群里，只提醒，不下单。")} side>
+    <Plate label={t("量化信号")} help={t("自己的程序（QMT、PTrade、脚本）把信号发到这个地址，Antares 推送到你的群里，只提醒，不下单。")}>
       <Row title={t("接口地址")} action={<Copy text={url} />}>
         <code className="block break-all py-2 text-[13px] text-ink-2">POST {url}</code>
       </Row>

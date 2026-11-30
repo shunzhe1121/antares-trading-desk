@@ -106,7 +106,7 @@ export function Segmented<T extends string>({ value, options, onChange }: { valu
           role="tab"
           aria-selected={o.value === value}
           onClick={() => onChange(o.value)}
-          className={clsx("rounded-full px-3.5 py-1 font-[600] transition-colors duration-200", o.value === value ? "bg-ink text-black" : "text-ink-2 hover:text-ink")}
+          className={clsx("whitespace-nowrap rounded-full px-3.5 py-1 font-[600] transition-colors duration-200", o.value === value ? "bg-ink text-black" : "text-ink-2 hover:text-ink")}
         >
           {o.label}
         </button>
