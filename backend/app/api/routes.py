@@ -14,6 +14,7 @@ from ..db import get_session
 from ..importers import parse_bridge_snapshot, parse_broker_export
 from ..models import AlertEvent, AlertRule, Plan, Signal
 from ..clock import cn, today_cn
+from ..market.provider import get_provider
 
 router = APIRouter(prefix="/api")
 
@@ -25,8 +26,6 @@ def ctx_for(s: Session, lookback: int = 400):
 
 @router.get("/health")
 def health():
-    from ..market.provider import get_provider
-
     return {"ok": True, "demo": get_provider().name == "demo"}
 
 
@@ -224,10 +223,14 @@ def list_rules(s: Session = Depends(get_session)):
     user = services.get_user(s)
     ensure_default_rules(s, user)
     rules = s.scalars(select(AlertRule).where(AlertRule.user_id == user.id).order_by(AlertRule.id)).all()
+    # Price lines may watch a share that is not (or no longer) held, so their current price comes from quotes, as in jobs.check_alerts.
+    quotes = get_provider().quotes(sorted({r.code for r in rules if r.code})) if any(r.code for r in rules) else {}
     return {
         "kinds": RULE_LABELS,
         "rules": [{"id": r.id, "kind": r.kind, "label": RULE_LABELS.get(r.kind, r.kind), "code": r.code, "threshold": r.threshold,
-                   "note": r.note, "enabled": r.enabled} for r in rules],
+                   "note": r.note, "enabled": r.enabled,
+                   "price": (quotes.get(r.code) or {}).get("price") if r.code else None,
+                   "name": (quotes.get(r.code) or {}).get("name") if r.code else None} for r in rules],
     }
 
 

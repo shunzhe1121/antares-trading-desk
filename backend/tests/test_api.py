@@ -432,3 +432,17 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
         out = c.post("/api/data/clear", json={"confirm": "清空"}).json()
         assert out["trades"] == 1 and c.get("/api/positions").json()["positions"] == []
         assert c.get("/api/rules").json()["rules"] and c.get("/api/connections").json()["wecom"]["set"]
+
+
+def test_price_lines_show_the_price_of_shares_not_held(app_env):
+    from app.main import app
+
+    class Quoted(FakeProvider):
+        def quotes(self, codes):
+            return {c: {"price": 41.5, "prev_close": 40.0, "pct": 0.0375, "name": "招商银行"} for c in codes if c == "600036"}
+
+    app_env.set_provider(Quoted({}, weekdays(today_cn(), 5)))
+    with TestClient(app) as c:
+        c.post("/api/rules", json={"kind": "PRICE_BELOW", "code": "600036", "threshold": 40})
+        line = next(r for r in c.get("/api/rules").json()["rules"] if r["code"] == "600036")
+        assert line["price"] == 41.5 and line["name"] == "招商银行"

@@ -7,7 +7,7 @@ import { send, useApi, type Dashboard, type Margin, type Position } from "@/lib/
 import { msg, t } from "@/lib/i18n";
 import { todayCn } from "@/lib/format";
 
-type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean };
+type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean; price: number | null; name: string | null };
 type Rules = { kinds: Record<string, string>; rules: Rule[] };
 type Event = { at: string; message: string; pushed: boolean };
 type Sig = { at: string; strategy: string; code: string; side: string; price: number | null; reason: string };
@@ -51,9 +51,8 @@ function reading(r: Rule, pos?: Pos, dash?: Dashboard): { now: number | null; wh
     }
     case "PRICE_BELOW":
     case "PRICE_ABOVE": {
-      const p = pos?.positions.find((x) => x.code === r.code);
-      const v = p?.price ?? null;
-      return { now: v, who: p?.name, bad: v !== null && (r.kind === "PRICE_BELOW" ? v <= r.threshold : v >= r.threshold), lowIsBad: r.kind === "PRICE_BELOW" };
+      const v = r.price; // quoted for any code, held or not (/api/rules)
+      return { now: v, who: r.name ?? undefined, bad: v !== null && (r.kind === "PRICE_BELOW" ? v <= r.threshold : v >= r.threshold), lowIsBad: r.kind === "PRICE_BELOW" };
     }
   }
   return { now: null, bad: false, lowIsBad: false };
