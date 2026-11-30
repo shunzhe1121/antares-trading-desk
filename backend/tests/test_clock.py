@@ -16,13 +16,32 @@ def test_beijing_day_whatever_the_computer_clock(monkeypatch):
         time.tzset()
 
 
-def test_scheduled_pushes_are_on_beijing_time():
+def _next_utc(rt, after):
     from apscheduler.triggers.cron import CronTrigger
 
-    from app.clock import CN
+    nxt = CronTrigger(**rt.cron()).get_next_fire_time(None, after)
+    return nxt.astimezone(timezone.utc).replace(tzinfo=None)
 
-    nxt = CronTrigger(day_of_week="mon-fri", hour=15, minute=40, timezone=CN).get_next_fire_time(None, datetime(2026, 11, 30, 1, 0, tzinfo=CN))
-    assert nxt.astimezone(timezone.utc).hour == 7 and nxt.astimezone(timezone.utc).minute == 40
+
+def test_each_market_reviewed_40_minutes_after_its_own_close():
+    from app.clock import review_time
+
+    after = datetime(2026, 7, 6, 0, 0, tzinfo=timezone.utc)  # a Monday in summer
+    assert _next_utc(review_time("cn"), after) == datetime(2026, 7, 6, 7, 40)  # 15:40 Beijing
+    assert _next_utc(review_time("hk"), after) == datetime(2026, 7, 6, 8, 50)  # 16:50 Hong Kong
+    assert _next_utc(review_time("us"), after) == datetime(2026, 7, 6, 20, 40)  # 16:40 New York, daylight saving
+    winter = datetime(2026, 12, 7, 0, 0, tzinfo=timezone.utc)
+    assert _next_utc(review_time("us"), winter) == datetime(2026, 12, 7, 21, 40)  # 16:40 New York, standard time
+    sat = datetime(2026, 7, 4, 0, 0, tzinfo=timezone.utc)
+    assert _next_utc(review_time("cn"), sat) == datetime(2026, 7, 6, 7, 40)  # weekends skipped
+
+
+def test_crypto_reviewed_at_nine_in_the_users_own_time_zone_every_day():
+    from app.clock import review_time
+
+    sat = datetime(2026, 7, 4, 0, 0, tzinfo=timezone.utc)
+    assert _next_utc(review_time("crypto", "America/Los_Angeles"), sat) == datetime(2026, 7, 4, 16, 0)  # 09:00 PDT, a Saturday
+    assert _next_utc(review_time("crypto", "Asia/Shanghai"), sat) == datetime(2026, 7, 4, 1, 0)  # 09:00 Beijing the same Saturday
 
 
 def test_alert_times_read_in_beijing_time(app_env):

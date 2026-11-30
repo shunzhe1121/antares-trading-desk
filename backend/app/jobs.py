@@ -16,7 +16,7 @@ from .config import get_settings
 from .db import session_scope
 from .importers import parse_bridge_snapshot, parse_broker_export
 from .market.provider import get_provider
-from .clock import CN, now_cn
+from .clock import CN, now_cn, review_time
 
 log = logging.getLogger(__name__)
 
@@ -187,7 +187,8 @@ def start_scheduler() -> BackgroundScheduler:
     sched.add_job(check_alerts, "interval", seconds=st.quote_interval_seconds, id="alerts")
     sched.add_job(refresh_prices, "interval", minutes=30, id="prices")
     sched.add_job(refresh_market, "cron", day_of_week="mon-fri", hour="9-15", minute="*/3", id="market")
-    sched.add_job(after_close, "cron", day_of_week="mon-fri", hour=15, minute=40, id="after_close")
+    # 40 minutes after the A-share close (app/clock.py); Hong Kong, US and crypto get their own job when those assets arrive
+    sched.add_job(after_close, "cron", id="after_close", **review_time("cn").cron())
     sched.add_job(weekly_report, "cron", day_of_week="fri", hour=16, minute=0, id="weekly")
     sched.start()
     return sched
