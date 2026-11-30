@@ -143,6 +143,23 @@ type MarketStatus = {
   refresh: { running: boolean; last_done: string | null };
 };
 
+/** One line per feed: the site that answered last, and the ones ahead of it that are failing. Sites never
+ *  needed (a backup while the first choice works) are left out. Market feeds are named "<feed> <site>". */
+function inUse(list: SourceState[]): { feed: string; site: SourceState | null; failed: SourceState[] }[] {
+  const feeds = new Map<string, SourceState[]>();
+  for (const s of list) {
+    const feed = s.name.includes(" ") ? s.name.slice(0, s.name.lastIndexOf(" ")) : "";
+    feeds.set(feed, [...(feeds.get(feed) ?? []), s]);
+  }
+  const out: { feed: string; site: SourceState | null; failed: SourceState[] }[] = [];
+  for (const [feed, sites] of feeds) {
+    const working = sites.filter((s) => s.ok_at && !s.error).sort((a, b) => b.ok_at!.localeCompare(a.ok_at!))[0] ?? null;
+    const failed = sites.filter((s) => s.error);
+    if (working || failed.length) out.push({ feed, site: working, failed: working ? failed : failed.slice(0, 1) });
+  }
+  return out;
+}
+
 /** Where this program's source lives. A modified copy run for other people should point this at its own source (AGPL-3.0, section 13). */
 const SOURCE_URL = "https://github.com/shunzhe1121/antares-trading-desk";
 
@@ -187,12 +204,13 @@ function DataPlate() {
   const { data, mutate } = useApi<MarketStatus>("/api/market/status", 10_000);
   const [weekly, setWeekly] = useState("");
   const sources = (list?: SourceState[]) => (
-    <ul className="flex flex-wrap gap-x-7 gap-y-2 text-[13px]">
-      {(list ?? []).map((s) => (
-        <li key={s.name} className="flex items-center gap-2">
-          <Dot on={!!s.ok_at && !s.error} />
-          <span>{siteName(s.name)}</span>
-          <span className="text-ink-3">{s.paused ? t("暂停重试中") : s.error ? t("失败") : s.ok_at ? t("正常 {at}", { at: s.ok_at.slice(11, 16) }) : t("还没用到")}</span>
+    <ul className="flex flex-col gap-2 text-[13px]">
+      {inUse(list ?? []).map(({ feed, site, failed }) => (
+        <li key={feed} className="flex flex-wrap items-center gap-x-2">
+          <Dot on={!!site} />
+          <span>{siteName((site ?? failed[0]).name)}</span>
+          <span className="text-ink-3">{site?.ok_at ? t("正常 {at}", { at: site.ok_at.slice(11, 16) }) : t("连不上")}</span>
+          {site && failed.length > 0 && <span className="text-ink-3">· {t("{sites}连不上，已换用", { sites: failed.map((f) => siteName(f.name.split(" ").pop()!)).join(t("、")) })}</span>}
         </li>
       ))}
       {!list?.length && <li className="text-ink-3">{t("没有联网行情（离线模式）")}</li>}
@@ -240,15 +258,6 @@ function DataPlate() {
       <ClearRow />
       </Folded>
       </div>
-      <Row
-        title={t("源代码")}
-        note="AGPL-3.0"
-        action={
-          <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="text-[13px] font-[650] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink">
-            GitHub
-          </a>
-        }
-      />
     </Plate>
   );
 }
@@ -304,6 +313,13 @@ export default function Settings() {
         <DataPlate />
         <SignalPlate />
       </div>
+      {/* Like a site's footer: who made it and where the source is (AGPL-3.0 asks for that link). */}
+      <footer className="flex flex-wrap items-center justify-between gap-4 border-t border-line pt-6 text-[12px] text-ink-3">
+        <span>Antares Trading Desk · AGPL-3.0</span>
+        <a href={SOURCE_URL} target="_blank" rel="noreferrer" className="font-[650] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink">
+          {t("源代码")} · GitHub ↗
+        </a>
+      </footer>
     </Page>
   );
 }
