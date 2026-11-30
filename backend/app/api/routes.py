@@ -24,7 +24,9 @@ def ctx_for(s: Session, lookback: int = 400):
 
 @router.get("/health")
 def health():
-    return {"ok": True}
+    from ..market.provider import get_provider
+
+    return {"ok": True, "demo": get_provider().name == "demo"}
 
 
 @router.get("/dashboard")

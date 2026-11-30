@@ -10,6 +10,7 @@ export const EN: Record<string, string> = {
   "设置": "Settings",
   "正在下载行情…": "Downloading prices…",
   "主导航": "Main navigation",
+  "演示数据": "Demo data",
   "盯住的这一只": "In focus",
   "现价": "Price",
   "成本": "Cost",

@@ -2,6 +2,24 @@
 
 个人 A 股（含两融）交易看板、提醒和复盘平台。只按你自己设定的规则提醒，**不提供任何买卖建议**；量化接口只接收信号并推送，**不下单**。
 
+![今日](docs/images/screens/home.jpg)
+
+<table>
+  <tr>
+    <td><img src="docs/images/screens/review-river.jpg" alt="复盘：盈亏长河"><br>复盘：盈亏长河</td>
+    <td><img src="docs/images/screens/review-habits.jpg" alt="复盘：交易习惯"><br>复盘：每种习惯值多少钱</td>
+  </tr>
+  <tr>
+    <td><img src="docs/images/screens/positions.jpg" alt="持仓"><br>持仓</td>
+    <td><img src="docs/images/screens/archive.jpg" alt="档案"><br>档案：做过的每一轮</td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/images/screens/market.jpg" alt="市场"><br>市场</td>
+  </tr>
+</table>
+
+截图里是演示数据：虚构的行情和一位虚构的交易者，不对应任何真实账户。
+
 ## 能做什么
 
 | 页面 | 内容 |
@@ -34,6 +52,16 @@
 不用改任何文件。在中国大陆下载镜像失败时，见 `env.example` 最后几行。
 
 以后更新代码：`git pull` 后再跑一次 `docker compose up -d --build`。
+
+### 先用演示数据看看
+
+不想先导入自己的交割单，可以先跑一份演示版，内容和上面的截图一样：
+
+```powershell
+docker compose -f docker-compose.demo.yml up -d --build
+```
+
+浏览器打开 http://localhost:3001。演示版有自己的容器和数据文件夹（`data/demo`），和正式版互不影响；删掉 `data/demo` 再启动就是一份新的。用完 `docker compose -f docker-compose.demo.yml down` 关掉。
 
 ## 手机访问
 

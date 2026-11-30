@@ -319,6 +319,10 @@ def get_provider() -> MarketProvider:
             except ImportError:
                 log.warning("akshare not installed; falling back to offline provider")
                 _provider = OfflineProvider()
+        elif choice == "demo":
+            from .demo import DemoProvider
+
+            _provider = DemoProvider()
         else:
             _provider = OfflineProvider()
     return _provider

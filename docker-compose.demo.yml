@@ -1,0 +1,22 @@
+# A first look with invented data: an imaginary market and trader, no broker export, no internet needed for quotes.
+#   docker compose -f docker-compose.demo.yml up -d --build    → http://localhost:3001
+# Runs beside the real desk (own containers, own data folder data/demo); delete that folder to start the demo over.
+name: antares-demo
+services:
+  backend:
+    extends:
+      file: docker-compose.yml
+      service: backend
+    environment:
+      ANTARES_MARKET_PROVIDER: demo
+    volumes:
+      - ./data/demo:/data
+
+  frontend:
+    extends:
+      file: docker-compose.yml
+      service: frontend
+    ports: !override
+      - "3001:3000"
+    depends_on:
+      - backend

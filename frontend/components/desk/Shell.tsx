@@ -4,7 +4,7 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
-import type { Position } from "@/lib/api";
+import { useApi, type Position } from "@/lib/api";
 import { C, toneColor, weekday } from "@/lib/lab";
 import type { StockFocus } from "./data";
 import { pctText, signedYuan, yuan } from "./data";
@@ -29,6 +29,7 @@ export function Brand({ asOf, warming }: { asOf?: string; warming?: boolean }) {
 /** App-style rail on the left edge: the star mark, then the pages. */
 export function SideRail() {
   const path = usePathname();
+  const { data: health } = useApi<{ demo?: boolean }>("/api/health");
   return (
     <nav aria-label={t("主导航")} className="sticky top-0 hidden h-svh flex-col items-center gap-1 border-r border-[#F2F2EE]/[.08] py-4 md:flex">
       <span className="relative mb-5 grid size-9 place-items-center" aria-label="Antares">
@@ -44,6 +45,9 @@ export function SideRail() {
           </Link>
         );
       })}
+      {health?.demo && (
+        <span className="mt-auto rounded-full bg-[#F2F2EE] px-2 py-[3px] text-[10px] font-[650] text-black">{t("演示数据")}</span>
+      )}
     </nav>
   );
 }

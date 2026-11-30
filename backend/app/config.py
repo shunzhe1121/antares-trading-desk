@@ -16,7 +16,8 @@ class Settings(BaseSettings):
     # Folder where the Claude bridge task drops investment-ledger JSON snapshots.
     inbox_dir: Path = Path("data/inbox")
 
-    # Market data: "akshare" (free, needs internet) or "offline" (only cached bars in DB).
+    # Market data: "akshare" (free, needs internet), "offline" (only cached bars in DB) or "demo" (an invented
+    # market and trader for a first look; fills an empty database, see market/demo.py).
     market_provider: str = "akshare"
     benchmark_code: str = "510300"  # CSI 300 ETF the P&L is compared against
     quote_interval_seconds: int = 60
