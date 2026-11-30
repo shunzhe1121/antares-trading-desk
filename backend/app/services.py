@@ -59,8 +59,11 @@ def remember_names(s: Session, rows: list[NormalizedRow]) -> None:
     s.flush()
 
 
-def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
-    """Insert rows, skipping ones already in the database (same identity, up to the same count)."""
+def import_rows(s: Session, user: User, rows: list[NormalizedRow], window: tuple[date, date] | None = None) -> dict:
+    """Insert rows, skipping ones already in the database (same identity, up to the same count).
+
+    `window`: the rows are a complete copy of their source's buys and sells for these days (a ledger sync), so
+    that source's earlier rows on those days are replaced, not merged."""
     received = len(rows)
     remember_names(s, rows)
     # Bring rows already stored by name only up to date, so name-only and coded copies of one fill match.
@@ -74,7 +77,7 @@ def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
         if not r.code and r.name in names:
             r.code = names[r.name]
 
-    rows, removed = _by_precedence(s, user, rows)
+    rows, removed = _by_precedence(s, user, rows, window)
     incoming = Counter(r.identity() for r in rows)
     existing = Counter(
         dict(
@@ -105,10 +108,11 @@ def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
     return {"received": received, "added": added - removed, "skipped": received - added}
 
 
-# 同花顺投资账本 lists one row per order at its average price; broker exports list every fill. The same day's
-# trading in a stock therefore never matches row by row across the two, so they are reconciled per
-# (day, side, stock): fill-level rows win, and an order-level source replaces its own earlier copy (an order
-# still filling at a midday sync has a different size and average by the close).
+# 同花顺投资账本 does not keep one shape for a day's trading: on the day itself it lists each fill without fees,
+# once settled one row per order at the average price with fees. Broker exports always list each fill. Rows
+# therefore cannot be matched one by one across sources or even across two ledger syncs, so buys and sells are
+# reconciled per (day, side, stock): broker rows win, and a ledger sync replaces the ledger's own rows for the
+# days it covers.
 ORDER_LEVEL_SOURCES = ("mcp:",)
 
 
@@ -121,9 +125,9 @@ def _same_trading(s: Session, user: User, day: date, kind: str, code: str, name:
     return list(s.scalars(select(Trade).where(Trade.user_id == user.id, Trade.trade_date == day, Trade.kind == kind, match)))
 
 
-def _by_precedence(s: Session, user: User, rows: list[NormalizedRow]) -> tuple[list[NormalizedRow], int]:
-    """Drop incoming order-level buys and sells already covered by fill-level ones, and delete stored rows the
-    incoming ones supersede. Returns the rows left to insert and how many stored rows were deleted."""
+def _by_precedence(s: Session, user: User, rows: list[NormalizedRow], window: tuple[date, date] | None = None) -> tuple[list[NormalizedRow], int]:
+    """Drop incoming ledger buys and sells already covered by broker rows, and delete stored rows the incoming
+    ones supersede. Returns the rows left to insert and how many stored rows were deleted."""
     groups: dict[tuple, list[NormalizedRow]] = defaultdict(list)
     keep: list[NormalizedRow] = []
     for r in rows:
@@ -132,6 +136,12 @@ def _by_precedence(s: Session, user: User, rows: list[NormalizedRow]) -> tuple[l
         else:
             keep.append(r)
     removed = 0
+    if window:  # a ledger sync is the whole truth for its days: its earlier rows there go, kept or not below
+        for t in s.scalars(select(Trade).where(Trade.user_id == user.id, Trade.kind.in_(["BUY", "SELL"]), Trade.trade_date >= window[0],
+                                               Trade.trade_date <= window[1], Trade.source.startswith(ORDER_LEVEL_SOURCES[0]))):
+            s.delete(t)
+            removed += 1
+        s.flush()
     for (day, kind, code, name, order_level), group in groups.items():
         stored = _same_trading(s, user, day, kind, code, name)
         if order_level:

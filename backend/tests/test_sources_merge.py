@@ -84,3 +84,18 @@ def test_duplicates_already_stored_are_cleaned_up(app_env):
         s.flush()
         assert services.repair_trades(s, user) == 1
         assert len(s.scalars(select(Trade)).all()) == 2
+
+
+def test_a_ledger_sync_replaces_its_own_earlier_rows_whatever_their_shape(app_env):
+    """On the day itself the ledger lists each fill; once settled, one row per order. The same 400 shares must
+    not end up counted as both."""
+    from app import services
+    from app.db import session_scope
+
+    with session_scope() as s:
+        user = services.get_user(s)
+        same_day = [_fill(100, 1500.0, source="mcp:tzzb") for _ in range(3)] + [_fill(100, 1504.0, source="mcp:tzzb")]
+        services.import_rows(s, user, same_day, window=(D, D))
+        settled = [_fill(400, 1501.0, source="mcp:tzzb")]
+        services.import_rows(s, user, settled, window=(D, D))
+        assert _stored(s, user) == [("mcp:tzzb", 400, 1501.0)]

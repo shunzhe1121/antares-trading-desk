@@ -277,10 +277,10 @@ def sync(s: Session, user: User) -> dict:
     from . import services
     from .importers import parse_bridge_snapshot
 
-    first = not _get(s, user, "last_sync")
+    days = SYNC_DAYS if _get(s, user, "last_sync") else FIRST_SYNC_DAYS
     try:
-        rows, meta = parse_bridge_snapshot(fetch_snapshot(s, user, FIRST_SYNC_DAYS if first else SYNC_DAYS))
-        result = services.import_rows(s, user, rows)
+        rows, meta = parse_bridge_snapshot(fetch_snapshot(s, user, days))
+        result = services.import_rows(s, user, rows, window=(today_cn() - timedelta(days=days), today_cn()))
         if meta.get("total_asset"):
             services.save_snapshot(s, user, {**meta, "source": "tzzb"})
         services.resolve_missing_codes(s, user)
