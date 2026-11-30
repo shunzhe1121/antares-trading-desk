@@ -90,11 +90,11 @@ export function PushPlate() {
     await mutate();
   };
   return (
-    <Plate label={t("推送")} help={t("盘中越线的提醒、每个交易日 15:40 的收盘复盘、每周五的周报会推到这里。每条提醒每天最多推一次。")} side>
+    <Plate label={t("推送")} help={t("盘中越线的提醒、北京时间每个交易日 15:40 的收盘复盘、每周五的周报会推到这里。每条提醒每天最多推一次。")} side>
       <WebhookRow field="wecom" title={t("企业微信群机器人")} state={data?.wecom} placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…" steps={WECOM_STEPS} onSaved={mutate} />
       <WebhookRow field="feishu" title={t("飞书群机器人")} state={data?.feishu} placeholder="https://open.feishu.cn/open-apis/bot/v2/hook/…" steps={FEISHU_STEPS} onSaved={mutate} />
-      <Row title={t("收盘复盘")} note={t("每个交易日 15:40")} action={<Switch on={data?.push.close_review ?? true} onChange={(v) => flip("push_close_review", v)} label={t("收盘复盘")} />} />
-      <Row title={t("周报")} note={t("每周五 16:00")} action={<Switch on={data?.push.weekly ?? true} onChange={(v) => flip("push_weekly", v)} label={t("周报")} />} />
+      <Row title={t("收盘复盘")} note={t("北京时间每个交易日 15:40")} action={<Switch on={data?.push.close_review ?? true} onChange={(v) => flip("push_close_review", v)} label={t("收盘复盘")} />} />
+      <Row title={t("周报")} note={t("北京时间每周五 16:00")} action={<Switch on={data?.push.weekly ?? true} onChange={(v) => flip("push_weekly", v)} label={t("周报")} />} />
       <Row
         title={t("盘中提醒")}
         note={t("每条规则单独开关")}
@@ -174,7 +174,7 @@ export function ModelPlate() {
   return (
     <Plate
       label={t("收盘复盘模型")}
-      help={t("每个交易日 15:40 用它写收盘复盘。启用后会把当天的成交、盈亏、提醒和大盘数字发给这个服务，不含账号；回答里出现操作建议会换成按规则写的版本。费用由服务商按用量收取。")}
+      help={t("北京时间每个交易日 15:40 用它写收盘复盘。启用后会把当天的成交、盈亏、提醒和大盘数字发给这个服务，不含账号；回答里出现操作建议会换成按规则写的版本。费用由服务商按用量收取。")}
       aside={
         llm && (
           <span className={clsx("flex items-center gap-2 text-[12px]", llm.ready ? "text-ink" : "text-ink-3")}>

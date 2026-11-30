@@ -1,13 +1,13 @@
 import json
-from datetime import date
 
 from fastapi.testclient import TestClient
 
 from .conftest import FakeProvider, weekdays
+from app.clock import today_cn
 
 
 def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
-    days = weekdays(date.today(), 30)
+    days = weekdays(today_cn(), 30)
     closes = {"000858": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     monkeypatch.setenv("ANTARES_SIGNAL_API_KEY", "k")
@@ -79,7 +79,7 @@ def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
 
 
 def test_archive_lists_every_round_and_what_happened_after_selling(app_env):
-    days = weekdays(date.today(), 40)
+    days = weekdays(today_cn(), 40)
     closes = {"000858": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config
@@ -148,7 +148,7 @@ class FakeMarket(FakeProvider):
 
 
 def test_market_mood_boards_and_rotation(app_env):
-    days = weekdays(date.today(), 30)
+    days = weekdays(today_cn(), 30)
     closes = {"601318": {d: 40.0 for d in days}, "510300": {d: 4.0 for d in days}}
     fake = FakeMarket(closes, days)
     app_env.set_provider(fake)
@@ -187,7 +187,7 @@ def test_market_mood_boards_and_rotation(app_env):
 
 
 def test_close_review_uses_the_model_only_when_it_stays_out_of_advice(app_env, monkeypatch):
-    days = weekdays(date.today(), 30)
+    days = weekdays(today_cn(), 30)
     closes = {"000858": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config
@@ -245,7 +245,7 @@ def review_prompt() -> str:
 
 
 def test_guard_rules_can_be_moved_and_restored(app_env):
-    app_env.set_provider(FakeProvider({}, weekdays(date.today(), 5)))
+    app_env.set_provider(FakeProvider({}, weekdays(today_cn(), 5)))
     from app import config
 
     config.get_settings.cache_clear()
@@ -267,7 +267,7 @@ def test_guard_rules_can_be_moved_and_restored(app_env):
 
 
 def test_repos_booked_as_sells_are_repaired_and_new_ones_classified(app_env):
-    days = weekdays(date.today(), 10)
+    days = weekdays(today_cn(), 10)
     app_env.set_provider(FakeProvider({"600000": {d: 10.0 for d in days}}, days))
     from app import config, db, services
     from app.importers.common import NormalizedRow
@@ -383,7 +383,7 @@ def test_push_robots_and_model_are_set_on_the_page_and_kept_sealed(app_env, monk
 
 def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypatch):
     """Signal key, push switches, codes for name-only trades, clearing the records: no file edits needed."""
-    days = weekdays(date.today(), 20)
+    days = weekdays(today_cn(), 20)
     closes = {"000858": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config, jobs

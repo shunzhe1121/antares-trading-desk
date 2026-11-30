@@ -13,6 +13,7 @@ from ..alerts.rules import DEFAULT_RULES, RULE_LABELS, ensure_default_rules
 from ..db import get_session
 from ..importers import parse_bridge_snapshot, parse_broker_export
 from ..models import AlertEvent, AlertRule, Plan, Signal
+from ..clock import cn, today_cn
 
 router = APIRouter(prefix="/api")
 
@@ -55,7 +56,7 @@ def versus(period: str = "week", s: Session = Depends(get_session)):
     lookback = {"week": 20, "month": 45, "year": 400}.get(period)
     if lookback is None:
         first = services.first_trade_day(s, services.get_user(s))
-        lookback = (date.today() - first).days + 10 if first else 400
+        lookback = (today_cn() - first).days + 10 if first else 400
     _, ctx = ctx_for(s, lookback=lookback)
     return services.versus_payload(ctx, period)
 
@@ -65,7 +66,7 @@ def equity(days: int = 365, s: Session = Depends(get_session)):
     """days <= 0: everything since the first imported trade."""
     if days <= 0:
         first = services.first_trade_day(s, services.get_user(s))
-        days = (date.today() - first).days + 5 if first else 365
+        days = (today_cn() - first).days + 5 if first else 365
     _, ctx = ctx_for(s, lookback=min(days, 5000))
     return services.equity_payload(ctx)
 
@@ -274,7 +275,7 @@ def delete_rule(rule_id: int, s: Session = Depends(get_session)):
 def alert_log(limit: int = 50, s: Session = Depends(get_session)):
     user = services.get_user(s)
     evs = s.scalars(select(AlertEvent).where(AlertEvent.user_id == user.id).order_by(AlertEvent.fired_at.desc()).limit(limit)).all()
-    return [{"at": e.fired_at.isoformat(), "message": e.message, "pushed": e.pushed} for e in evs]
+    return [{"at": cn(e.fired_at).isoformat(), "message": e.message, "pushed": e.pushed} for e in evs]
 
 
 @router.post("/alerts/check")
@@ -373,7 +374,7 @@ def list_plans(s: Session = Depends(get_session)):
     rows = s.scalars(select(Plan).where(Plan.user_id == user.id).order_by(Plan.created_at.desc()).limit(50)).all()
     return [{"id": p.id, "code": p.code, "buy_price": p.buy_price, "stop_price": p.stop_price, "target_price": p.target_price,
              "time_stop": p.time_stop.isoformat() if p.time_stop else None, "reason": p.reason, "status": p.status,
-             "created_at": p.created_at.isoformat()} for p in rows]
+             "created_at": cn(p.created_at).isoformat()} for p in rows]
 
 
 @router.post("/plans")
@@ -423,7 +424,7 @@ def receive_signal(body: SignalIn, x_api_key: str = Header(default=""), s: Sessi
 def list_signals(s: Session = Depends(get_session)):
     user = services.get_user(s)
     rows = s.scalars(select(Signal).where(Signal.user_id == user.id).order_by(Signal.received_at.desc()).limit(50)).all()
-    return [{"at": r.received_at.isoformat(), "strategy": r.strategy, "code": r.code, "side": r.side, "price": r.price, "reason": r.reason} for r in rows]
+    return [{"at": cn(r.received_at).isoformat(), "strategy": r.strategy, "code": r.code, "side": r.side, "price": r.price, "reason": r.reason} for r in rows]
 
 
 # ---------------------------------------------------------------- data upkeep

@@ -18,6 +18,7 @@ from .engine.benchmark import versus_benchmark
 from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
 from .market.provider import get_provider
 from .models import Account, AccountSnapshot, BoardDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
+from .clock import cn, now_cn, today_cn
 
 log = logging.getLogger(__name__)
 
@@ -227,7 +228,7 @@ def _ensure_bars(s: Session, code: str, start: date, end: date, have: dict[date,
     A history that starts after `start` (new listing, long suspension, delisted) is asked for again
     only after `retry_after` seconds, so it does not cost a request on every refresh.
     """
-    last_day = min(end, date.today())
+    last_day = min(end, today_cn())
     if have and min(have) <= start + timedelta(days=7):
         need_from = max(have) + timedelta(days=1)
     elif _time.monotonic() - _TRIED.get((code, start), -1e9) < retry_after:
@@ -252,7 +253,7 @@ class PriceBook:
         self.s = s
         self.cache: dict[str, dict[date, float]] = defaultdict(dict)
         self.live: dict[str, float] = {}
-        self.today = date.today()
+        self.today = today_cn()
 
     def load(self, codes: set[str], start: date, end: date, fetch: bool = False) -> None:
         """Read cached closes. Only the background refresh passes fetch=True; page requests never wait on the network."""
@@ -301,7 +302,7 @@ def _period_start(period: str, today: date) -> date:
 
 def build_context(s: Session, user: User, lookback_days: int = 400, live: bool = True, fetch: bool = False) -> dict:
     events = load_events(s, user)
-    today = date.today()
+    today = today_cn()
     start = today - timedelta(days=lookback_days)
     days = [d for d in trading_days(s, start - timedelta(days=10), today) if d <= today]
     state = replay(events)
@@ -456,7 +457,7 @@ def tagged_fills(s: Session, user: User, state: LedgerState) -> list[dict]:
 
     plans: dict[str, date] = {}
     for p in s.scalars(select(Plan).where(Plan.user_id == user.id)):
-        d = p.created_at.date()
+        d = cn(p.created_at).date()
         plans[p.code] = min(plans.get(p.code, d), d)
     first_plan = min(plans.values(), default=None)
 
@@ -518,7 +519,7 @@ def market_status(s: Session, user: User) -> dict:
     held = sorted(c for c in state.holdings if not c.startswith("N:"))
     latest = dict(s.execute(select(PriceBar.code, func.max(PriceBar.bar_date)).where(PriceBar.code.in_(held)).group_by(PriceBar.code)).all()) if held else {}
     names = {c: h.name or c for c, h in state.holdings.items()}
-    stale_before = date.today() - timedelta(days=7)
+    stale_before = today_cn() - timedelta(days=7)
     missing = [names.get(c, c) for c in held if not latest.get(c) or latest[c] < stale_before]
     return {
         "provider": provider.name,
@@ -527,10 +528,6 @@ def market_status(s: Session, user: User) -> dict:
         "with_history": len(held) - len(missing),
         "missing": missing,
     }
-
-
-def now_cn() -> datetime:
-    return datetime.utcnow() + timedelta(hours=8)
 
 
 def in_trading_hours(now: datetime) -> bool:
@@ -604,7 +601,7 @@ def market_boards(s: Session, user: User) -> dict:
 def market_history(s: Session) -> dict:
     """Mood over the last few weeks and the first-level sector rotation matrix, from what has been saved."""
     days = list(s.scalars(select(MarketDay).order_by(MarketDay.day.desc()).limit(MOOD_DAYS)))[::-1]
-    since = date.today() - timedelta(days=ROTATION_DAYS * 3)
+    since = today_cn() - timedelta(days=ROTATION_DAYS * 3)
     rows = s.execute(select(BoardDay.day, BoardDay.name, BoardDay.pct).where(BoardDay.level == "l1", BoardDay.day >= since)).all()
     return {
         "mood": [
@@ -731,7 +728,7 @@ def backfill_history(s: Session, user: User) -> int:
     for code, first in sorted(traded.items()):
         have = {b.bar_date: b.close for b in s.scalars(select(PriceBar).where(PriceBar.code == code))}
         before = len(have)
-        _ensure_bars(s, code, first - timedelta(days=40), date.today(), have, retry_after=86400)
+        _ensure_bars(s, code, first - timedelta(days=40), today_cn(), have, retry_after=86400)
         added += len(have) - before
     return added
 
@@ -815,7 +812,7 @@ def archive_stock(s: Session, user: User, code: str) -> dict:
     if not events:
         return {"code": code, "name": code, "closes": [], "fills": [], "cost_steps": [], "rounds": [], "history_pending": False}
     state = replay(events)
-    today = date.today()
+    today = today_cn()
     start = events[0]["trade_date"] - timedelta(days=30)
     end = today if any(c.closed is None for c in state.campaigns) else min(today, max(c.closed for c in state.campaigns) + timedelta(days=90))
     closes = _closes_between(s, code, start, end)
@@ -906,7 +903,7 @@ def review_facts(s: Session, user: User, day: date) -> dict:
 def _review_dict(r: DailyReview) -> dict:
     import json
 
-    return {"day": r.day.isoformat(), "source": r.source, "model": r.model, "note": r.note, "created_at": r.created_at.isoformat(timespec="seconds"),
+    return {"day": r.day.isoformat(), "source": r.source, "model": r.model, "note": r.note, "created_at": cn(r.created_at).isoformat(timespec="seconds"),
             "text": r.text, "facts": json.loads(r.facts)}
 
 

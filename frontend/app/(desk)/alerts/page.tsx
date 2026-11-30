@@ -5,6 +5,7 @@ import { useMemo, useRef, useState } from "react";
 import { ActionButton, Empty, ErrorNote, Field, Page, PageHead, Plate, Readout, Segmented, Switch, inputClass, textareaClass } from "@/components/ui";
 import { send, useApi, type Dashboard, type Margin, type Position } from "@/lib/api";
 import { msg, t } from "@/lib/i18n";
+import { todayCn } from "@/lib/format";
 
 type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean };
 type Rules = { kinds: Record<string, string>; rules: Rule[] };
@@ -263,7 +264,7 @@ export default function Alerts() {
   const list = rules.data?.rules ?? [];
   const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !list.some((r) => r.kind === k));
   const breached = useMemo(() => list.filter((r) => r.enabled && reading(r, pos.data, dash.data).bad).length, [list, pos.data, dash.data]);
-  const today = new Date().toISOString().slice(0, 10);
+  const today = todayCn();
   const firedToday = (events.data ?? []).filter((e) => e.at.startsWith(today)).length;
 
   const update = async (r: Rule, patch: Partial<Rule>) => {
@@ -350,7 +351,7 @@ export default function Alerts() {
               <ActionButton
                 className="w-full sm:w-auto"
                 onAction={async () => {
-                  const tenTradingDays = new Date(Date.now() + 14 * 864e5).toISOString().slice(0, 10);
+                  const tenTradingDays = todayCn(14);
                   await send("/api/plans", "POST", {
                     code: plan.code.trim(),
                     buy_price: Number(plan.buy_price),

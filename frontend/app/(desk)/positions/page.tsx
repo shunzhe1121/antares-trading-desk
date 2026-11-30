@@ -11,6 +11,7 @@ import { DEFAULT_LIMITS, type Limits, pctText, signedYuan, type StockFocus, wanT
 import { ActionButton, Empty, ErrorNote, Field, Page, Plate, Readout, inputClass } from "@/components/ui";
 import { send, useApi, type Margin, type Position } from "@/lib/api";
 import { t } from "@/lib/i18n";
+import { todayCn } from "@/lib/format";
 
 const FocusChart = dynamic(() => import("@/components/desk/FocusChart"), { ssr: false });
 
@@ -129,7 +130,7 @@ function SnapshotForm({ onSaved }: { onSaved: () => Promise<unknown> }) {
           <ActionButton
             onAction={async () => {
               await send("/api/margin/snapshot", "POST", {
-                as_of: new Date().toISOString().slice(0, 10),
+                as_of: todayCn(),
                 total_asset: Number(snap.total_asset),
                 total_liability: Number(snap.total_liability),
                 cash: Number(snap.cash || 0),

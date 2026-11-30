@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import shutil
 import threading
-from datetime import date, datetime, time, timedelta
+from datetime import time, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
 
@@ -16,6 +16,7 @@ from .config import get_settings
 from .db import session_scope
 from .importers import parse_bridge_snapshot, parse_broker_export
 from .market.provider import get_provider
+from .clock import CN, now_cn
 
 log = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def scan_inbox() -> dict:
                     report[f.name] = services.import_rows(s, user, parse_broker_export(f))
                 else:
                     continue
-                shutil.move(str(f), done / f"{datetime.now():%Y%m%d%H%M%S}-{f.name}")
+                shutil.move(str(f), done / f"{now_cn():%Y%m%d%H%M%S}-{f.name}")
             except Exception as exc:
                 log.exception("import failed for %s", f)
                 report[f.name] = {"error": str(exc)}
@@ -67,7 +68,7 @@ def refresh_prices(lookback_days: int = 400) -> bool:
             user = services.get_user(s)
             services.build_context(s, user, lookback_days=lookback_days, live=False, fetch=True)
             services.backfill_history(s, user)  # the archive needs every stock ever traded
-        refresh_state["last_done"] = services.now_cn().isoformat(timespec="seconds")
+        refresh_state["last_done"] = now_cn().isoformat(timespec="seconds")
         return True
     except Exception:
         log.exception("price refresh failed")
@@ -82,7 +83,7 @@ def refresh_prices_soon() -> None:
 
 
 def check_alerts(force: bool = False) -> list[str]:
-    now = services.now_cn()
+    now = now_cn()
     if not force and not services.in_trading_hours(now):
         return []
     with session_scope() as s:
@@ -106,7 +107,7 @@ _market_lock = threading.Lock()
 def refresh_market(force: bool = False) -> dict | None:
     """Save the market's mood and sector changes: every few minutes while the market is open, once after
     the close, and on startup (which also fills in the past few weeks)."""
-    now = services.now_cn()
+    now = now_cn()
     if not force and not (now.weekday() < 5 and time(9, 26) <= now.time() <= time(15, 10)):
         return None
     if not _market_lock.acquire(blocking=False):
@@ -129,7 +130,7 @@ def close_review(send: bool = True) -> dict | None:
     """Write today's review after the close and push its first part. Skipped on days without trading."""
     with session_scope() as s:
         user = services.get_user(s)
-        today = services.now_cn().date()
+        today = now_cn().date()
         if services.market_day(s) != today:
             return None
         r = services.generate_review(s, user, today)
@@ -152,7 +153,7 @@ def after_close() -> None:
 
 
 def weekly_report(send: bool = True) -> str:
-    today = services.now_cn().date()
+    today = now_cn().date()
     monday = today - timedelta(days=today.weekday())
     with session_scope() as s:
         user = services.get_user(s)
@@ -181,7 +182,7 @@ def weekly_report(send: bool = True) -> str:
 
 def start_scheduler() -> BackgroundScheduler:
     st = get_settings()
-    sched = BackgroundScheduler(timezone="Asia/Shanghai")
+    sched = BackgroundScheduler(timezone=CN)  # cron times below are Beijing time on any computer
     sched.add_job(scan_inbox, "interval", minutes=10, id="inbox")
     sched.add_job(check_alerts, "interval", seconds=st.quote_interval_seconds, id="alerts")
     sched.add_job(refresh_prices, "interval", minutes=30, id="prices")

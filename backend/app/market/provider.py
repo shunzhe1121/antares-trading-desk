@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import date
 from typing import Protocol
+from ..clock import today_cn
 
 log = logging.getLogger(__name__)
 
@@ -274,7 +275,7 @@ class GuardedProvider:
         return self._swr("distribution", 30, self.inner.distribution, {})
 
     def limit_pool(self, kind: str, day: date) -> list[dict]:
-        if day == date.today():
+        if day == today_cn():
             return self._swr(f"pool:{kind}", 60, lambda: self.inner.limit_pool(kind, day), [])
         return self._call("pool_history", lambda: self.inner.limit_pool(kind, day), [], timeout=15, slow=True)
 
@@ -303,7 +304,7 @@ class GuardedProvider:
         return {**inner, "paused": paused}
 
     def trading_days(self, start, end):
-        days = self._cached("calendar", 3600, lambda: self.inner.trading_days(date(2015, 1, 1), date.today()), [], timeout=30, slow=True)
+        days = self._cached("calendar", 3600, lambda: self.inner.trading_days(date(2015, 1, 1), today_cn()), [], timeout=30, slow=True)
         return [d for d in days if start <= d <= end]
 
     def code_by_name(self):

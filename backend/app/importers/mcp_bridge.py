@@ -9,10 +9,11 @@ Expected JSON (see docs/bridge.md):
 }
 """
 import json
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
 
 from .common import NormalizedRow, to_float
+from ..clock import today_cn
 
 OP_MAP = {"买入": "BUY", "卖出": "SELL", "派息": "DIVIDEND", "缴税": "TAX", "红利": "DIVIDEND"}
 
@@ -59,7 +60,7 @@ def parse_bridge_snapshot(source: Path | bytes | dict) -> tuple[list[NormalizedR
     acc = payload.get("account", {})
     as_of = payload.get("as_of")
     meta = {
-        "as_of": datetime.strptime(as_of, "%Y-%m-%d").date() if as_of else date.today(),
+        "as_of": datetime.strptime(as_of, "%Y-%m-%d").date() if as_of else today_cn(),
         "total_asset": to_float(acc.get("total_asset")),
         "total_liability": to_float(acc.get("total_liability")),
         "cash": to_float(acc.get("available_funds")),

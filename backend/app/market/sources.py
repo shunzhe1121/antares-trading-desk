@@ -9,10 +9,11 @@ from __future__ import annotations
 import logging
 import math
 import time
-from datetime import date, datetime
+from datetime import date
 from typing import Callable
 
 import httpx
+from ..clock import now_cn, today_cn
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ def tencent_daily(code: str, start: date, end: date) -> dict[date, float]:
 
 def sina_daily(code: str, start: date, end: date) -> dict[date, float]:
     sym = market_of(code) + code
-    count = min(1023, max(10, (date.today() - start).days + 10))
+    count = min(1023, max(10, (today_cn() - start).days + 10))
     r = _get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData", symbol=sym, scale=240, ma="no", datalen=count)
     out = {}
     for row in r.json() or []:
@@ -102,7 +103,7 @@ def eastmoney_calendar(start: date, end: date) -> list[date]:
 
 
 def sina_calendar(start: date, end: date) -> list[date]:
-    count = min(1023, max(10, (date.today() - start).days + 10))  # the site serves at most ~4 years
+    count = min(1023, max(10, (today_cn() - start).days + 10))  # the site serves at most ~4 years
     r = _get("https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData", symbol="sh000001", scale=240, ma="no", datalen=count)
     days = [date.fromisoformat(str(row.get("day"))[:10]) for row in (r.json() or [])]
     return [d for d in days if start <= d <= end]
@@ -350,7 +351,7 @@ class Chain:
                 continue
             s.fails = 0
             if res:
-                s.last_ok = datetime.now().isoformat(timespec="seconds")
+                s.last_ok = now_cn().isoformat(timespec="seconds")
                 s.last_error = None
                 return res
         return {}

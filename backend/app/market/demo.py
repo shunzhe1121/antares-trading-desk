@@ -7,6 +7,7 @@ import hashlib
 import math
 import random
 from datetime import date, datetime, timedelta
+from ..clock import today_cn
 
 # Large, widely held names, so the demo reads naturally; prices and moves are invented.
 STOCKS = {
@@ -65,7 +66,7 @@ class DemoMarket:
     market is open, so its move doubles as the live quote."""
 
     def __init__(self, today: date | None = None):
-        self.today = today or date.today()
+        self.today = today or today_cn()
         self.days = weekdays(self.today - timedelta(days=HISTORY_DAYS), self.today)
         self.factor = _market_factor(self.days)
         self.closes: dict[str, dict[date, float]] = {}
@@ -289,7 +290,7 @@ def seed(s, user, provider: DemoProvider) -> bool:
     from sqlalchemy import select
 
     from .. import services
-    from ..models import AccountSnapshot, AlertEvent, AlertRule, Plan, Trade
+    from ..models import AlertEvent, AlertRule, Plan, Trade
 
     if s.scalar(select(Trade.id).where(Trade.user_id == user.id).limit(1)):
         return False
@@ -311,7 +312,7 @@ def seed(s, user, provider: DemoProvider) -> bool:
         if day < market.days[-200] or (code not in held and r.random() > 0.45):
             continue
         current = code in held and day >= held[code]["opened"]
-        s.add(Plan(user_id=user.id, created_at=datetime.combine(day, datetime.min.time()), code=code, buy_price=price,
+        s.add(Plan(user_id=user.id, created_at=datetime.combine(day, datetime.min.time()) + timedelta(hours=2), code=code, buy_price=price,
                    stop_price=round(price * 0.9, 2), target_price=round(price * 1.18, 2), reason="突破平台，量能配合",
                    status="open" if current else "closed"))
         if current:

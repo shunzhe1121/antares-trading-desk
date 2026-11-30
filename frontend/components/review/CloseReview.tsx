@@ -5,12 +5,11 @@
 import type { ReactNode } from "react";
 import { ActionButton, Readout } from "@/components/ui";
 import { send, useApi, type DailyReview, type ReviewIndex } from "@/lib/api";
-import { signed } from "@/lib/format";
+import { signed, todayCn } from "@/lib/format";
 import { dateText, t } from "@/lib/i18n";
 import { HABIT_TAGS, type HabitTag, tagKey } from "@/lib/tags";
 
 
-const todayIso = () => new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10);
 
 /** The review text uses three shapes only: "### heading", "- item" and plain lines. */
 function Text({ text }: { text: string }) {
@@ -68,7 +67,7 @@ function Text({ text }: { text: string }) {
 /** The review of `day` (picked on the P&L calendar), or a button to write it. */
 export default function CloseReview({ day, onDay }: { day: string | null; onDay: (day: string) => void }) {
   const { data: index, mutate: reload } = useApi<ReviewIndex>("/api/reviews");
-  const today = todayIso();
+  const today = todayCn();
   const target = day ?? today;
   const has = !!index?.items.some((i) => i.day === target);
   const { data: r, mutate } = useApi<DailyReview>(has ? `/api/reviews/${target}` : null);

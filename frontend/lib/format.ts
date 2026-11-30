@@ -1,5 +1,8 @@
 import { bigUnit, numLocale, turnover } from "./i18n";
 
+/** Today on the Shanghai trading calendar (YYYY-MM-DD), in whatever time zone the browser is; the server keeps Beijing time too (backend app/clock.py). */
+export const todayCn = (addDays = 0) => new Date(Date.now() + 8 * 3600_000 + addDays * 864e5).toISOString().slice(0, 10);
+
 export const money = (v: number | null | undefined, digits = 0) =>
   v === null || v === undefined || Number.isNaN(v)
     ? "—"

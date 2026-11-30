@@ -8,7 +8,7 @@ import StarTrails from "@/components/archive/StarTrails";
 import StockTrace from "@/components/archive/StockTrace";
 import { Empty, ErrorNote, Page, PageHead, Readout, Segmented } from "@/components/ui";
 import { useApi, type Archive, type ArchiveDetail, type ArchiveRound, type ArchiveStock } from "@/lib/api";
-import { money, pct, plainPct, wan } from "@/lib/format";
+import { money, pct, plainPct, todayCn, wan } from "@/lib/format";
 import { msg, t } from "@/lib/i18n";
 import { HABIT_TAGS, type HabitTag, tagKey, tagLabel } from "@/lib/tags";
 
@@ -43,7 +43,6 @@ function sortBy<T>(list: T[], get: (x: T) => string | number, dir: Dir) {
 const PAGE = 60;
 const tint = (v: number | null | undefined) => (!v ? undefined : v > 0 ? "var(--up)" : "var(--down)");
 const dot = (d: string) => d.replaceAll("-", ".");
-const todayIso = () => new Date().toISOString().slice(0, 10);
 
 /** "2024.03.02 – 05.10" when both ends are in one year, the full dates otherwise. */
 function span(opened: string, closed: string | null) {
@@ -83,7 +82,7 @@ function ArchiveDesk() {
     setLimit(PAGE);
   };
   const rows = useRef(new Map<string, HTMLElement>());
-  const today = todayIso();
+  const today = todayCn();
 
   const years = useMemo(() => {
     if (!data?.summary.since) return [];
