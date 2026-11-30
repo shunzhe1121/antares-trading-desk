@@ -77,3 +77,39 @@ def test_name_only_margin_rows_match_coded_rows_from_another_source(app_env):
         second = services.import_rows(s, user, [row("688981")])
         assert first["added"] == 1 and second["added"] == 0
         assert [e["code"] for e in services.load_events(s, user)] == ["688981"]
+
+
+def test_names_written_differently_still_match():
+    from app.importers.common import match_names, normalize_name
+
+    assert normalize_name("恒生互联网ＥＴＦ (QDII)") == normalize_name("恒生互联网ETF")
+    table = {"恒生互联网ETF万家": "159202", "恒生互联网ETF华夏": "513330", "恒生科技ETF": "513180", "贵州茅台": "600519"}
+    got = match_names("恒生互联网ETF万家", table)
+    assert got[0] == {"code": "159202", "name": "恒生互联网ETF万家", "exact": True}
+    assert {m["code"] for m in got} >= {"513330"} and "600519" not in {m["code"] for m in got}
+    near = match_names("恒生互联网科技ETF万家", table)  # the exchange's own short name differs from the fund site's
+    assert near[0]["code"] == "159202" and not near[0]["exact"]
+    assert match_names("平安银行", table) == []
+
+
+def test_name_only_trades_get_a_code_from_a_near_exact_name(app_env):
+    from datetime import date
+
+    from app import services
+    from app.db import session_scope
+    from app.importers.common import NormalizedRow
+
+    class Names:
+        name = "fake"
+
+        def code_by_name(self):
+            return {"恒生互联网ETF万家": "159202", "恒生互联网ETF华夏": "513330", "恒生科技ETF": "513180"}
+
+    app_env.set_provider(Names())
+    row = lambda name, d: NormalizedRow(trade_date=date(2026, 3, d), kind="BUY", name=name, qty=100, price=1.0, amount=100, cash_delta=-100, source="x")
+    with session_scope() as s:
+        user = services.get_user(s)
+        services.import_rows(s, user, [row("恒生互联网ＥＴＦ万家", 2), row("恒生互联网科技ETF万家", 3)])
+        assert services.resolve_missing_codes(s, user) == 1  # full-width letters only: same name
+        left = services.missing_codes(s, user)
+        assert [m["name"] for m in left] == ["恒生互联网科技ETF万家"] and left[0]["candidates"][0]["code"] == "159202"

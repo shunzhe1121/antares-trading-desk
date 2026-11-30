@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { BottomTabs } from "@/components/Nav";
+import { MissingCodesDialog } from "@/components/desk/MissingCodes";
 import { SideRail } from "@/components/desk/Shell";
 import { useApi } from "@/lib/api";
 import { restoreLang, useLang } from "@/lib/i18n";
@@ -21,6 +22,7 @@ export default function DeskLayout({ children }: { children: React.ReactNode }) 
       <SideRail />
       <main className="min-w-0 pb-24 md:pb-0">{children}</main>
       <BottomTabs />
+      <MissingCodesDialog />
     </div>
   );
 }

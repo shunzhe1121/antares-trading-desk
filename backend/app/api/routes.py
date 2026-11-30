@@ -113,6 +113,7 @@ async def import_file(background: BackgroundTasks, file: UploadFile = File(...),
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
     result["codes_fixed"] = services.resolve_missing_codes(s, user)
+    result["missing"] = services.missing_codes(s, user)  # the page asks for these right away
     # Commit now: background tasks run before the request's session closes, and SQLite would
     # otherwise lock the price download out while this transaction is still open.
     s.commit()

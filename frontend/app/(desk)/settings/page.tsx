@@ -2,9 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_LIMITS, dropToRatio, type Limits, yuan } from "@/components/desk/data";
+import { openMissingCodes, type MissingCode } from "@/components/desk/MissingCodes";
 import { ModelPlate, PushPlate, SignalPlate } from "@/components/settings/Connections";
 import { Dot, Row } from "@/components/settings/parts";
-import { ActionButton, inputClass, Page, PageHead, Plate, Segmented, textInputClass } from "@/components/ui";
+import { ActionButton, inputClass, Page, PageHead, Plate, Segmented } from "@/components/ui";
 import { send, useApi, type Margin } from "@/lib/api";
 import { applyColorConvention, type ColorConvention } from "@/lib/lab";
 import { type Lang, msg, setLang, t, useLang } from "@/lib/i18n";
@@ -147,50 +148,6 @@ type MarketStatus = {
 /** Where this program's source lives. A modified copy run for other people should point this at its own source (AGPL-3.0, section 13). */
 const SOURCE_URL = "https://github.com/shunzhe1121/antares-trading-desk";
 
-/** Names the trade records carry without a stock code: without one there are no prices for it. */
-function MissingCodes() {
-  const { data, mutate } = useApi<{ name: string; trades: number }[]>("/api/codes/missing");
-  const [codes, setCodes] = useState<Record<string, string>>({});
-  const n = data?.length ?? 0;
-  // The rows arrive after the page has loaded, so the browser's own jump to #codes finds nothing yet.
-  useEffect(() => {
-    if (n && window.location.hash === "#codes") document.getElementById("codes")?.scrollIntoView({ block: "start" });
-  }, [n]);
-  if (!n) return null;
-  return (
-    <>
-      {(data ?? []).map((m, i) => (
-        <Row
-          key={m.name}
-          id={i === 0 ? "codes" : undefined}
-          title={m.name}
-          note={t("缺股票代码，{n} 笔成交", { n: m.trades })}
-          action={
-            <ActionButton
-              variant="tinted"
-              onAction={async () => {
-                await send("/api/codes", "POST", { name: m.name, code: codes[m.name] ?? "" });
-                await mutate();
-              }}
-            >
-              {t("保存")}
-            </ActionButton>
-          }
-        >
-          <input
-            className={textInputClass + " max-w-[200px] tabular-nums"}
-            inputMode="numeric"
-            maxLength={6}
-            placeholder={t("6 位代码")}
-            value={codes[m.name] ?? ""}
-            onChange={(e) => setCodes({ ...codes, [m.name]: e.target.value })}
-          />
-        </Row>
-      ))}
-    </>
-  );
-}
-
 /** Deletes imported trades and what was worked out from them; asks once more before doing it. */
 function ClearRow() {
   const [asking, setAsking] = useState(false);
@@ -267,7 +224,6 @@ function DataPlate() {
           {data?.refresh.running && t(" 正在后台更新行情…")}
         </p>
       </Row>
-      <MissingCodes />
       <Row title={t("扫描收件文件夹")} note={t("本机部署时，导入放进收件文件夹的文件")} action={<ActionButton variant="tinted" onAction={() => send("/api/sync", "POST")}>{t("同步")}</ActionButton>} />
       <Row title={t("检查提醒规则")} note={t("越线的会推送")} action={<ActionButton variant="tinted" onAction={() => send("/api/alerts/check", "POST")}>{t("检查")}</ActionButton>} />
       <Row
@@ -300,16 +256,19 @@ export default function Settings() {
 
   const upload = async (files: FileList | null) => {
     if (!files) return;
+    let missing = 0;
     for (const f of Array.from(files)) {
       const fd = new FormData();
       fd.append("file", f);
       try {
-        const r = await send<{ received: number; added: number; skipped: number }>("/api/import", "POST", fd);
+        const r = await send<{ received: number; added: number; skipped: number; missing: MissingCode[] }>("/api/import", "POST", fd);
         setLog((l) => [t("{file}：读到 {r} 条，新增 {a}，重复跳过 {s}", { file: f.name, r: r.received, a: r.added, s: r.skipped }), ...l]);
+        missing = r.missing?.length ?? 0;
       } catch (e) {
         setLog((l) => [`${f.name}: ${(e as Error).message}`, ...l]);
       }
     }
+    if (missing) openMissingCodes(); // ask for the codes now, not somewhere further down this page
   };
 
   // In the order a new user sets things up: data in, own limits, where alerts go, the review model, then looks and upkeep.

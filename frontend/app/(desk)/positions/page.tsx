@@ -2,11 +2,11 @@
 
 import { ChevronDown } from "lucide-react";
 import dynamic from "next/dynamic";
-import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import HoldingOrbit, { type Sector } from "@/components/desk/HoldingOrbit";
 import { useBoards } from "@/components/market/HeldSectors";
 import { MarginRuler } from "@/components/desk/Instruments";
+import { openMissingCodes } from "@/components/desk/MissingCodes";
 import { DEFAULT_LIMITS, type Limits, pctText, signedYuan, type StockFocus, wanText, yuan } from "@/components/desk/data";
 import { ActionButton, Empty, ErrorNote, Field, Page, Plate, Readout, inputClass } from "@/components/ui";
 import { send, useApi, type Margin, type Position } from "@/lib/api";
@@ -48,9 +48,15 @@ function Ledger({ positions, total, focus, onPick }: { positions: Position[]; to
                   <span className={`absolute inset-y-3 left-0 w-[2px] rounded-full transition-opacity ${on ? "bg-ink opacity-100 shadow-[0_0_10px_#F2F2EE]" : "opacity-0"}`} />
                   <span className="block font-[650]">{p.name}</span>
                   {p.code.startsWith("N:") ? (
-                    <Link href="/settings#codes" onClick={(e) => e.stopPropagation()} className="block text-[12px] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink">
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        openMissingCodes();
+                      }}
+                      className="block text-[12px] text-ink-2 underline decoration-line-2 underline-offset-4 hover:text-ink"
+                    >
                       {t("缺代码，去补上")}
-                    </Link>
+                    </button>
                   ) : (
                     <span className="block text-[12px] text-ink-3">{p.code}</span>
                   )}

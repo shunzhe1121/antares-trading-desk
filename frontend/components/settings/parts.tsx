@@ -7,9 +7,9 @@ import clsx from "clsx";
 import { ChevronDown } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
-export function Row({ id, title, note, children, action }: { id?: string; title: ReactNode; note?: ReactNode; children?: ReactNode; action?: ReactNode }) {
+export function Row({ title, note, children, action }: { title: ReactNode; note?: ReactNode; children?: ReactNode; action?: ReactNode }) {
   return (
-    <div id={id} className="scroll-mt-24 grid gap-x-8 gap-y-3 border-t border-line py-5 first:border-0 first:pt-0 md:grid-cols-[180px_minmax(0,1fr)_auto] md:items-start">
+    <div className="grid gap-x-8 gap-y-3 border-t border-line py-5 first:border-0 first:pt-0 md:grid-cols-[180px_minmax(0,1fr)_auto] md:items-start">
       <div className="min-w-0 md:pt-2">
         <p className="text-[15px] font-[600]">{title}</p>
         {note && <p className="mt-0.5 text-[12px] leading-5 text-ink-3">{note}</p>}

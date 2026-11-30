@@ -15,7 +15,7 @@ from .config import get_settings
 from .engine import leaks, mood, review
 from .engine.ledger import Fill, LedgerState, daily_pnl, replay
 from .engine.benchmark import versus_benchmark
-from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo
+from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
 from .market.provider import get_provider
 from .models import Account, AccountSnapshot, BoardDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
 
@@ -126,9 +126,17 @@ def resolve_missing_codes(s: Session, user: User, use_provider: bool = True) -> 
     if use_provider and any(t.name not in names for t in missing):
         names.update(get_provider().code_by_name())
     fixed = 0
+    guessed: dict[str, str | None] = {}
     for t in missing:
-        if t.name in names:
-            _set_code(t, names[t.name])
+        code = names.get(t.name)
+        if code is None and use_provider:
+            # Written slightly differently (full-width letters, a "(QDII)"): take it only when exactly one name matches.
+            if t.name not in guessed:
+                exact = [m for m in match_names(t.name, names) if m["exact"]]
+                guessed[t.name] = exact[0]["code"] if len(exact) == 1 else None
+            code = guessed[t.name]
+        if code:
+            _set_code(t, code)
             fixed += 1
     s.flush()
     return fixed
@@ -141,11 +149,15 @@ def _set_code(t: Trade, code: str) -> None:
 
 
 def missing_codes(s: Session, user: User) -> list[dict]:
+    """Names still without a code after the automatic lookup, each with the closest names that have one."""
     rows = s.execute(
         select(Trade.name, func.count()).where(Trade.user_id == user.id, Trade.code == "", Trade.kind.in_(["BUY", "SELL", "SHARE_IN", "SHARE_OUT"]))
         .group_by(Trade.name).order_by(func.count().desc())
     ).all()
-    return [{"name": name, "trades": n} for name, n in rows]
+    if not rows:
+        return []
+    names = {**get_provider().code_by_name(), **_name_map(s)}
+    return [{"name": name, "trades": n, "candidates": match_names(name, names)} for name, n in rows]
 
 
 def assign_code(s: Session, user: User, name: str, code: str) -> int:

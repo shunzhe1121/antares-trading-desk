@@ -421,7 +421,7 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
                             "entryMoney": "1500", "entryDate": days[-2].isoformat(), "opName": "买入", "feeTotal": "0"}]}
         c.post("/api/import", files={"file": ("s.json", json.dumps(snap).encode(), "application/json")})
         missing = c.get("/api/codes/missing").json()
-        assert missing == [{"name": "某某ETF", "trades": 1}]
+        assert missing == [{"name": "某某ETF", "trades": 1, "candidates": []}]
         assert c.post("/api/codes", json={"name": "某某ETF", "code": "51ab"}).status_code == 400
         assert c.post("/api/codes", json={"name": "某某ETF", "code": "512880"}).json() == {"fixed": 1}
         assert c.get("/api/codes/missing").json() == []

@@ -1,6 +1,8 @@
 """Shared normalized row type and cross-source de-duplication."""
 import re
+import unicodedata
 from collections import Counter
+from difflib import SequenceMatcher
 from dataclasses import dataclass, field
 from datetime import date
 
@@ -75,3 +77,39 @@ def to_float(v) -> float:
         return float(s) if s not in ("", "nan", "None", "NULL", "--") else 0.0
     except ValueError:
         return 0.0
+
+
+_NAME_NOISE = re.compile(r"[\s\-·_*]|\((?:QDII|LOF|ETF)[^)]*\)", re.I)
+
+
+def normalize_name(name: str) -> str:
+    """Fold the ways one security's name gets written: full-width letters and brackets, spaces,
+    a trailing (QDII) and the like, letter case."""
+    s = unicodedata.normalize("NFKC", name or "").upper()
+    return _NAME_NOISE.sub("", s)
+
+
+def match_names(name: str, table: dict[str, str], limit: int = 3) -> list[dict]:
+    """The codes in `table` ({name: code}) whose names are closest to `name`, best first, as
+    [{code, name, exact}]. `exact` means the names are the same once normalized."""
+    key = normalize_name(name)
+    if not key:
+        return []
+    scored: dict[str, tuple[float, str]] = {}
+    for other, code in table.items():
+        cand = normalize_name(other)
+        if not cand:
+            continue
+        if cand == key:
+            score = 2.0
+        else:
+            m = SequenceMatcher(None, key, cand)
+            if m.real_quick_ratio() < 0.5 or m.quick_ratio() < 0.5:
+                continue
+            score = m.ratio() + (0.2 if key in cand or cand in key else 0.0)
+            if score < 0.6:
+                continue
+        if score > scored.get(code, (0.0, ""))[0]:
+            scored[code] = (score, other)
+    best = sorted(scored.items(), key=lambda kv: -kv[1][0])[:limit]
+    return [{"code": code, "name": other, "exact": score == 2.0} for code, (score, other) in best]

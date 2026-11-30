@@ -155,12 +155,18 @@ class AkshareProvider:
             return []
 
     def code_by_name(self) -> dict[str, str]:
-        try:
-            df = self.ak.stock_info_a_code_name()
-            return {r["name"]: r["code"] for _, r in df.iterrows()}
-        except Exception as exc:
-            log.warning("code/name list failed: %s", exc)
-            return {}
+        """Shares, plus exchange-traded funds (ETF, LOF): margin exports without a code column hold both."""
+        out: dict[str, str] = {}
+        lists = [("shares", self.ak.stock_info_a_code_name, "name", "code"),
+                 ("etf", self.ak.fund_etf_spot_em, "名称", "代码"),
+                 ("lof", self.ak.fund_lof_spot_em, "名称", "代码")]
+        for label, fn, name_col, code_col in lists:
+            try:
+                df = fn()
+                out.update({str(r[name_col]): str(r[code_col]) for _, r in df.iterrows()})
+            except Exception as exc:
+                log.warning("%s code/name list failed: %s", label, exc)
+        return out
 
 
 class GuardedProvider:
@@ -301,7 +307,7 @@ class GuardedProvider:
         return [d for d in days if start <= d <= end]
 
     def code_by_name(self):
-        return self._cached("names", 24 * 3600, self.inner.code_by_name, {})
+        return self._cached("names", 24 * 3600, self.inner.code_by_name, {}, timeout=40, slow=True)  # three lists, one paged
 
 
 _provider = None
