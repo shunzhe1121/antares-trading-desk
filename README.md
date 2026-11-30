@@ -90,13 +90,17 @@ cd frontend && npm install && npm run dev
 
 ## 请我喝杯咖啡
 
-这个项目免费开源，花掉的主要是下班时间和 AI 工具的订阅费。觉得它帮你省了事，可以扫码或点[爱发电](https://ifdian.net/a/shunzhe1121)请我喝杯咖啡，赞助的朋友会写进本页的致谢名单。
+Antares 是下班时间用 AI 一点点攒出来的，会一直免费开源。用着顺手的话，可以请我喝杯咖啡；不请也完全没关系，点个 Star、提个 Issue、告诉我哪里不好用，一样是在帮忙。
 
 <table>
   <tr>
-    <td align="center"><a href="https://ifdian.net/a/shunzhe1121"><img src="docs/images/afdian-qr.png" width="180" alt="爱发电二维码"></a><br>爱发电（微信、支付宝都能付）</td>
+    <td align="center"><img src="docs/images/wechat-reward.jpg" height="220" alt="微信赞赏码"><br>微信</td>
+    <td align="center"><img src="docs/images/alipay.jpg" height="220" alt="支付宝收款码"><br>支付宝</td>
+    <td align="center"><a href="https://ifdian.net/a/shunzhe1121"><img src="docs/images/afdian-qr.png" height="220" alt="爱发电二维码"></a><br><a href="https://ifdian.net/a/shunzhe1121">爱发电</a></td>
   </tr>
 </table>
+
+想出现在致谢名单里，就走爱发电，或者付完在 Issue 里说一声。
 
 ## 许可证
 
