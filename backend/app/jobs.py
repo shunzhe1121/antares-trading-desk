@@ -142,7 +142,23 @@ def close_review(send: bool = True) -> dict | None:
     return r
 
 
+def sync_tzzb(midday: bool = False) -> None:
+    """Pull fills from 同花顺投资账本 for a connected user whose schedule includes this run (app/tzzb.py)."""
+    from . import tzzb
+
+    with session_scope() as s:
+        user = services.get_user(s)
+        st = tzzb.status(s, user)
+        if not st["connected"] or st["schedule"] == "off" or (midday and st["schedule"] != "twice"):
+            return
+        try:
+            tzzb.sync(s, user)
+        except tzzb.TzzbError:
+            pass  # recorded as last_error, shown on the settings page
+
+
 def after_close() -> None:
+    sync_tzzb()
     scan_inbox()
     refresh_prices()
     refresh_market(force=True)
@@ -190,5 +206,6 @@ def start_scheduler() -> BackgroundScheduler:
     # 40 minutes after the A-share close (app/clock.py); Hong Kong, US and crypto get their own job when those assets arrive
     sched.add_job(after_close, "cron", id="after_close", **review_time("cn").cron())
     sched.add_job(weekly_report, "cron", day_of_week="fri", hour=16, minute=0, id="weekly")
+    sched.add_job(sync_tzzb, "cron", day_of_week="mon-fri", hour=11, minute=45, kwargs={"midday": True}, id="tzzb_midday")
     sched.start()
     return sched

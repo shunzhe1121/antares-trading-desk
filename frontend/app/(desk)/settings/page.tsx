@@ -3,7 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { DEFAULT_LIMITS, dropToRatio, type Limits, yuan } from "@/components/desk/data";
 import { openMissingCodes, type MissingCode } from "@/components/desk/MissingCodes";
-import { ModelPlate, PushPlate, SignalPlate } from "@/components/settings/Connections";
+import { ModelPlate, PushPlate, SignalPlate, TzzbRow } from "@/components/settings/Connections";
 import { Dot, Folded, Row } from "@/components/settings/parts";
 import { ActionButton, inputClass, Page, PageHead, Plate, Segmented } from "@/components/ui";
 import { send, useApi, type Margin } from "@/lib/api";
@@ -288,7 +288,7 @@ export default function Settings() {
       <PageHead title={t("设置")} />
       {/* Two columns on wide screens, filled top to bottom; a group never splits across them. */}
       <div className="gap-x-16 xl:columns-2 [&>*]:mb-16 [&>*]:break-inside-avoid">
-        <Plate label={t("导入交割单")} help={t("券商导出的 .xls / .csv，或桥接任务的 .json。重复记录自动跳过。")}>
+        <Plate label={t("导入成交")} help={t("拖入券商导出的 .xls / .csv，或连上同花顺投资账本自动同步。两边有重复的成交会自动跳过。")}>
           <div className="flex flex-wrap items-center gap-10">
             <Aperture onFiles={upload} />
             <div className="min-w-[240px] flex-1">
@@ -304,6 +304,9 @@ export default function Settings() {
                 <p className="text-[13px] text-ink-3">{t("还没有导入记录")}</p>
               )}
             </div>
+          </div>
+          <div className="mt-8 border-t border-line pt-5">
+            <TzzbRow />
           </div>
         </Plate>
         <LimitsPlate />

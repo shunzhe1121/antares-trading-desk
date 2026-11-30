@@ -380,3 +380,125 @@ function Copy({ text }: { text: string }) {
     </button>
   );
 }
+
+/* ---------------------------------------------------------------- 同花顺投资账本 */
+
+type TzzbState = {
+  connected: boolean;
+  schedule: "close" | "twice" | "off";
+  last_sync: string | null;
+  last_result: { added: number } | null;
+  last_error: string | null;
+};
+
+const TZZB_STEPS = [
+  msg("在同花顺 App 或电脑版里打开「投资账本」，把券商账户（普通和两融）都添加进去，确认能看到持仓。"),
+  msg("点「连接」，在同花顺的页面登录，同意授权。"),
+  msg("回到这里会自动同步一次；之后按下面选的频率自动同步。"),
+  msg("投资账本只有同花顺从券商取过的成交，同花顺那边很久没刷新时，这里也拿不到最新的。"),
+];
+
+/** Fills, holdings and margin debt straight from the user's 同花顺投资账本, on a schedule (backend: app/tzzb.py). */
+export function TzzbRow() {
+  const { data, mutate } = useApi<TzzbState>("/api/tzzb");
+  const [note, setNote] = useState<string | null>(null);
+  const sync = async () => {
+    try {
+      const r = await send<{ added: number }>("/api/tzzb/sync", "POST");
+      setNote(t("同步完成，新增 {n} 条", { n: r.added }));
+    } finally {
+      await mutate();
+    }
+  };
+  // Back from Tonghuashun's sign-in page: sync once, then tidy the address bar.
+  useEffect(() => {
+    const back = new URLSearchParams(window.location.search).get("tzzb");
+    if (back === null) return;
+    window.history.replaceState(null, "", window.location.pathname);
+    if (back === "ok") sync().catch((e) => setNote((e as Error).message));
+    else setNote(back);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const status = data?.last_error
+    ? data.last_error
+    : data?.last_sync
+      ? t("上次同步 {at}，新增 {n} 条", {
+          at: `${data.last_sync.slice(5, 10).replace("-", "/")} ${data.last_sync.slice(11, 16)}`,
+          n: data.last_result?.added ?? 0,
+        })
+      : t("还没同步过");
+
+  if (!data?.connected)
+    return (
+      <Row
+        title={t("同花顺投资账本")}
+        note={t("自动同步成交和两融")}
+        action={
+          <ActionButton
+            onAction={async () => {
+              const r = await send<{ url: string }>(
+                "/api/tzzb/connect",
+                "POST",
+                { origin: window.location.origin },
+              );
+              window.location.href = r.url;
+            }}
+          >
+            {t("连接")}
+          </ActionButton>
+        }
+      >
+        {(note || data?.last_error) && (
+          <p className="text-[13px] text-ink-2">{note ?? data?.last_error}</p>
+        )}
+        <Guide label={t("怎么连接")} steps={TZZB_STEPS.map((s) => t(s))} />
+      </Row>
+    );
+  return (
+    <Row
+      title={t("同花顺投资账本")}
+      note={t("已连接")}
+      action={
+        <>
+          <ActionButton
+            variant="ghost"
+            onAction={async () => {
+              await send("/api/tzzb", "DELETE");
+              setNote(null);
+              await mutate();
+            }}
+          >
+            {t("断开")}
+          </ActionButton>
+          <ActionButton variant="tinted" onAction={sync}>
+            {t("立即同步")}
+          </ActionButton>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-3">
+        <Segmented
+          value={data.schedule}
+          onChange={async (v) => {
+            await send("/api/tzzb", "PUT", { schedule: v });
+            await mutate();
+          }}
+          options={[
+            { value: "close", label: t("收盘后") },
+            { value: "twice", label: t("午间和收盘后") },
+            { value: "off", label: t("不自动") },
+          ]}
+        />
+        <p
+          className={clsx(
+            "flex items-center gap-2 text-[13px]",
+            data.last_error ? "text-ink" : "text-ink-3",
+          )}
+        >
+          <Dot on={!data.last_error && !!data.last_sync} />
+          {note ?? status}
+        </p>
+      </div>
+    </Row>
+  );
+}

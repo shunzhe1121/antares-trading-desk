@@ -7,7 +7,7 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import connections, jobs, services
+from .. import connections, jobs, services, tzzb
 from ..alerts.notifier import push, push_each
 from ..alerts.rules import DEFAULT_RULES, RULE_LABELS, ensure_default_rules
 from ..db import get_session
@@ -297,6 +297,75 @@ class ConnectionsIn(BaseModel):
     llm_api_key: str | None = None
     push_close_review: bool | None = None
     push_weekly: bool | None = None
+
+
+class TzzbConnectIn(BaseModel):
+    origin: str  # the address the desk is open at; Tonghuashun sends the browser back there
+
+
+class TzzbIn(BaseModel):
+    schedule: str
+
+
+def _tzzb_fail(exc: tzzb.TzzbError):
+    raise HTTPException(400, str(exc)) from exc
+
+
+@router.get("/tzzb")
+def tzzb_status(s: Session = Depends(get_session)):
+    return tzzb.status(s, services.get_user(s))
+
+
+@router.post("/tzzb/connect")
+def tzzb_connect(body: TzzbConnectIn, s: Session = Depends(get_session)):
+    origin = body.origin.rstrip("/")
+    if not origin.startswith(("http://", "https://")):
+        raise HTTPException(400, "地址不对")
+    try:
+        return {"url": tzzb.start(s, services.get_user(s), f"{origin}/api/tzzb/callback")}
+    except tzzb.TzzbError as exc:
+        _tzzb_fail(exc)
+
+
+@router.get("/tzzb/callback")
+def tzzb_callback(state: str = "", code: str = "", error: str = "", error_description: str = "", s: Session = Depends(get_session)):
+    from urllib.parse import quote
+
+    from fastapi.responses import RedirectResponse
+
+    if error or not code:
+        return RedirectResponse(f"/settings?tzzb={quote(error_description or error or '没有完成授权')}")
+    try:
+        tzzb.finish(s, services.get_user(s), state, code)
+    except tzzb.TzzbError as exc:
+        return RedirectResponse(f"/settings?tzzb={quote(str(exc))}")
+    return RedirectResponse("/settings?tzzb=ok")
+
+
+@router.post("/tzzb/sync")
+def tzzb_sync(s: Session = Depends(get_session)):
+    try:
+        result = tzzb.sync(s, services.get_user(s))
+    except tzzb.TzzbError as exc:
+        s.commit()  # keep last_error
+        _tzzb_fail(exc)
+    jobs.refresh_prices_soon()
+    return result
+
+
+@router.put("/tzzb")
+def tzzb_update(body: TzzbIn, s: Session = Depends(get_session)):
+    try:
+        tzzb.set_schedule(s, services.get_user(s), body.schedule)
+    except tzzb.TzzbError as exc:
+        _tzzb_fail(exc)
+    return tzzb.status(s, services.get_user(s))
+
+
+@router.delete("/tzzb")
+def tzzb_disconnect(s: Session = Depends(get_session)):
+    tzzb.disconnect(s, services.get_user(s))
+    return tzzb.status(s, services.get_user(s))
 
 
 @router.get("/connections")
