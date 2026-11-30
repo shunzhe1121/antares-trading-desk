@@ -565,7 +565,13 @@ def market_mood(s: Session) -> dict:
         "source": idx.get("source"),
         "distribution": mood.distribution(p.distribution()),
         "limits": limits,
+        "saved_at": _saved_at(p, "indices", "distribution"),
     }
+
+
+def _saved_at(p, *keys: str) -> str | None:
+    """Set when the live site failed and these views come from the last copy kept on disk (market/provider.SavedAnswers)."""
+    return p.saved_at(*keys) if hasattr(p, "saved_at") else None
 
 
 def market_boards(s: Session, user: User) -> dict:
@@ -595,6 +601,7 @@ def market_boards(s: Session, user: User) -> dict:
         "concepts_up": p.boards("concept", 10, False),
         "concepts_down": p.boards("concept", 10, True),
         "holdings": holdings,
+        "saved_at": _saved_at(p, "boards:l1:None:False", "boards:l2:None:False", "boards:concept:10:False", "boards:concept:10:True"),
     }
 
 

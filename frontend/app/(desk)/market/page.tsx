@@ -11,6 +11,10 @@ import { pct, plainPct, yi } from "@/lib/format";
 import { t } from "@/lib/i18n";
 import { indexName } from "@/components/market/indexNames";
 
+/** "11/30 15:02": when a saved copy was taken, shown beside numbers the site could not refresh. */
+const savedNote = (at: string | null | undefined) =>
+  at ? <span className="text-[12px] tabular-nums text-ink-3">{t("{time} 的数据", { time: `${at.slice(5, 10).replace("-", "/")} ${at.slice(11, 16)}` })}</span> : undefined;
+
 export default function MarketPage() {
   const { data: m, error } = useMood();
   const { data: boards } = useBoards();
@@ -43,7 +47,7 @@ export default function MarketPage() {
           )}
 
           {m.distribution.length > 0 && (
-            <Plate label={t("涨跌分布")}>
+            <Plate label={t("涨跌分布")} aside={savedNote(m.saved_at)}>
               <Spectrum dist={m.distribution} />
               {B && (
                 <div className="mt-6 flex items-center gap-4 text-[12px] tabular-nums">
@@ -61,15 +65,13 @@ export default function MarketPage() {
             </Plate>
           )}
 
-          {L && (L.ladder.length > 0 || L.first_board > 0) && (
-            <Plate label={t("连板梯队")}>
-              <Ladder limits={L} held={held} />
-            </Plate>
-          )}
+          <Plate label={t("连板梯队")}>
+            {L && (L.ladder.length > 0 || L.first_board > 0) ? <Ladder limits={L} held={held} /> : <Empty>{t("涨停数据暂时取不到")}</Empty>}
+          </Plate>
 
-          {boards && boards.l2.length > 0 && (
-            <Plate label={t("板块热度")}>
-              <HeatField boards={boards} />
+          {boards && (
+            <Plate label={t("板块热度")} aside={savedNote(boards.saved_at)}>
+              {boards.l2.length > 0 ? <HeatField boards={boards} /> : <Empty>{t("板块数据暂时取不到")}</Empty>}
             </Plate>
           )}
 
@@ -79,9 +81,13 @@ export default function MarketPage() {
             </Plate>
           )}
 
-          {boards && (boards.concepts_up.length > 0 || boards.concepts_down.length > 0) && (
-            <Plate label={t("概念板块")}>
-              <ConceptEnds up={boards.concepts_up} down={boards.concepts_down} />
+          {boards && (
+            <Plate label={t("概念板块")} aside={savedNote(boards.saved_at)}>
+              {boards.concepts_up.length > 0 || boards.concepts_down.length > 0 ? (
+                <ConceptEnds up={boards.concepts_up} down={boards.concepts_down} />
+              ) : (
+                <Empty>{t("板块数据暂时取不到")}</Empty>
+              )}
             </Plate>
           )}
         </div>

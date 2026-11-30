@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import logging
+import pickle
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import date
+from pathlib import Path
 from typing import Protocol
-from ..clock import today_cn
+from ..clock import now_cn, today_cn
 
 log = logging.getLogger(__name__)
 
@@ -170,6 +173,44 @@ class AkshareProvider:
         return out
 
 
+class SavedAnswers:
+    """The last good answer for each live market view (boards, mood, limit pools, industry tags), kept on disk.
+    The sites behind them sometimes refuse connections for hours, and the in-memory cache is gone after a
+    restart; without this the market page loses whole sections instead of showing the latest numbers it had."""
+
+    def __init__(self, path: Path | None, every: float = 60.0):
+        self.path, self.every = path, every
+        self.data: dict[str, tuple[str, object]] = {}  # key -> (Beijing time saved, answer)
+        self.lock = threading.Lock()
+        self.last_write = 0.0
+        if path and path.exists():
+            try:
+                self.data = pickle.loads(path.read_bytes())
+            except Exception as exc:  # a broken cache file only costs the saved copies
+                log.warning("saved market answers unreadable: %s", exc)
+
+    def put(self, key: str, answer) -> None:
+        """A key may end in "@<date>" (one trading day's answer); saving it drops older days of the same view."""
+        with self.lock:
+            family = key.split("@")[0] + "@" if "@" in key else None
+            if family:
+                for old in [k for k in self.data if k.startswith(family) and k != key]:
+                    del self.data[old]
+            self.data[key] = (now_cn().isoformat(timespec="minutes"), answer)
+            if self.path is None or time.monotonic() - self.last_write < self.every:
+                return
+            self.last_write = time.monotonic()
+            tmp = self.path.with_suffix(".tmp")
+            try:
+                tmp.write_bytes(pickle.dumps(self.data))
+                tmp.replace(self.path)
+            except OSError as exc:
+                log.warning("could not save market answers: %s", exc)
+
+    def get(self, key: str):
+        return self.data.get(key)
+
+
 class GuardedProvider:
     """Keeps slow or unreachable data sites from hanging the app.
 
@@ -178,8 +219,11 @@ class GuardedProvider:
     so one dead site costs seconds, not minutes. Slow-changing answers are cached.
     """
 
-    def __init__(self, inner, timeout: float = 8.0, cooldown: float = 300.0, quote_ttl: float = 15.0, history_timeout: float = 40.0):
+    def __init__(self, inner, timeout: float = 8.0, cooldown: float = 300.0, quote_ttl: float = 15.0, history_timeout: float = 40.0,
+                 saved: SavedAnswers | None = None):
         self.inner, self.name = inner, inner.name
+        self.saved = saved or SavedAnswers(None)
+        self.served_saved: dict[str, str] = {}  # key -> when the saved copy now being served was taken
         self.timeout, self.cooldown, self.quote_ttl = timeout, cooldown, quote_ttl
         self.history_timeout = history_timeout  # the history chain may try several sites, each with its own timeout
         # Live answers (quotes, mood, boards) and slow downloads (history, calendar) get separate workers, so a
@@ -193,6 +237,8 @@ class GuardedProvider:
         self.quote_job = None
         self.swr_jobs: dict[str, object] = {}
         self.industry_cache: dict[str, tuple[float, str]] = {}
+        for code, name in (self.saved.get("industries") or (None, {}))[1].items():
+            self.industry_cache[code] = (float("-inf"), name)  # used until a fresh tag arrives
 
     def _call(self, kind: str, fn, default, timeout: float | None = None, slow: bool = False):
         if self.open_until.get(kind, 0) > time.monotonic():
@@ -258,6 +304,8 @@ class GuardedProvider:
                 res = self._call(key, fn, None)
                 if res:
                     self.cache[key] = (time.monotonic(), res)
+                    self.saved.put(key, res)
+                    self.served_saved.pop(key, None)
 
             job = self.swr_jobs[key] = self.pool.submit(refresh)
         if hit is None and job is not None:
@@ -266,7 +314,18 @@ class GuardedProvider:
             except Exception:
                 pass
             hit = self.cache.get(key)
-        return hit[1] if hit else default
+        if hit:
+            return hit[1]
+        kept = self.saved.get(key)
+        if kept:
+            self.served_saved[key] = kept[0]
+            return kept[1]
+        return default
+
+    def saved_at(self, *keys: str) -> str | None:
+        """When the oldest saved copy among these views was taken, if any of them is being served from disk."""
+        got = [self.served_saved[k] for k in keys if k in self.served_saved]
+        return min(got) if got else None
 
     def indices(self) -> dict:
         return self._swr("indices", 20, self.inner.indices, {})
@@ -276,7 +335,7 @@ class GuardedProvider:
 
     def limit_pool(self, kind: str, day: date) -> list[dict]:
         if day == today_cn():
-            return self._swr(f"pool:{kind}", 60, lambda: self.inner.limit_pool(kind, day), [])
+            return self._swr(f"pool:{kind}@{day.isoformat()}", 60, lambda: self.inner.limit_pool(kind, day), [])
         return self._call("pool_history", lambda: self.inner.limit_pool(kind, day), [], timeout=15, slow=True)
 
     def boards(self, level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
@@ -293,6 +352,8 @@ class GuardedProvider:
             got = self._call("industries", lambda: self.inner.industries(missing), {})
             for c, name in got.items():
                 self.industry_cache[c] = (now, name)
+            if got:
+                self.saved.put("industries", {c: v[1] for c, v in self.industry_cache.items()})
         return {c: self.industry_cache[c][1] for c in codes if c in self.industry_cache}
 
     def daily_closes(self, code, start, end):
@@ -322,7 +383,7 @@ def get_provider() -> MarketProvider:
         choice = get_settings().market_provider
         if choice == "akshare":
             try:
-                _provider = GuardedProvider(AkshareProvider())
+                _provider = GuardedProvider(AkshareProvider(), saved=SavedAnswers(get_settings().data_dir / "market-saved.pkl"))
             except ImportError:
                 log.warning("akshare not installed; falling back to offline provider")
                 _provider = OfflineProvider()

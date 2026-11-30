@@ -131,6 +131,7 @@ export type MarketMood = {
   turnover: number | null;
   source: string | null;
   distribution: { key: number; label: string; count: number }[];
+  saved_at: string | null; // set when the site is down and these are the last numbers kept on disk
   limits: {
     zt: number;
     dt: number;
@@ -145,7 +146,7 @@ export type MarketMood = {
 
 export type Board = { code: string; name: string; pct: number; inflow?: number | null; up?: number | null; down?: number | null; leader?: string | null; leader_pct?: number | null };
 export type HeldBoard = { code: string; name: string; pct: number | null; industry: string | null; board: { code: string; pct: number; rank: number; of: number } | null };
-export type MarketBoards = { l1: Board[]; l2: Board[]; concepts_up: Board[]; concepts_down: Board[]; holdings: HeldBoard[] };
+export type MarketBoards = { l1: Board[]; l2: Board[]; concepts_up: Board[]; concepts_down: Board[]; holdings: HeldBoard[]; saved_at: string | null };
 
 export type MoodDay = { day: string; up: number | null; down: number | null; flat: number | null; turnover: number | null; zt: number | null; dt: number | null; zb: number | null; max_streak: number | null; seal_rate: number | null };
 export type MarketHistory = { mood: MoodDay[]; rotation: { days: string[]; boards: { name: string; pcts: (number | null)[]; recent: number }[] } };
