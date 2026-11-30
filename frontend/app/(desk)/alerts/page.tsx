@@ -337,40 +337,41 @@ export default function Alerts() {
           </div>
         </Plate>
 
-        <Plate label={t("下单前计划卡")} help={t("保存后自动加上止损提醒，填了目标价也会加目标价提醒。时间止损 10 个交易日。")}>
-          <div className="grid gap-12 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-            <div className="flex flex-col gap-6">
-              <div className="grid grid-cols-2 gap-x-6 gap-y-6">
-                <Field label={t("股票代码")}><input className={inputClass} inputMode="numeric" maxLength={6} value={plan.code} onChange={(e) => setPlan({ ...plan, code: e.target.value })} /></Field>
-                <Field label={t("买入价")}><input className={inputClass} inputMode="decimal" value={plan.buy_price} onChange={(e) => setPlan({ ...plan, buy_price: e.target.value })} /></Field>
-                <Field label={t("止损价")}><input className={inputClass} inputMode="decimal" value={plan.stop_price} onChange={(e) => setPlan({ ...plan, stop_price: e.target.value })} /></Field>
-                <Field label={t("目标价（可选）")}><input className={inputClass} inputMode="decimal" value={plan.target_price} onChange={(e) => setPlan({ ...plan, target_price: e.target.value })} /></Field>
+        {/* two columns on wide screens: write a plan on the left, see what fired on the right */}
+        <div className="grid items-start gap-16 lg:grid-cols-2 lg:gap-12">
+          <Plate label={t("下单前计划卡")} help={t("保存后自动加上止损提醒，填了目标价也会加目标价提醒。时间止损 10 个交易日。")}>
+            <div className="flex flex-col gap-10">
+              <div className="flex flex-col gap-6">
+                <div className="grid grid-cols-2 gap-x-6 gap-y-6">
+                  <Field label={t("股票代码")}><input className={inputClass} inputMode="numeric" maxLength={6} value={plan.code} onChange={(e) => setPlan({ ...plan, code: e.target.value })} /></Field>
+                  <Field label={t("买入价")}><input className={inputClass} inputMode="decimal" value={plan.buy_price} onChange={(e) => setPlan({ ...plan, buy_price: e.target.value })} /></Field>
+                  <Field label={t("止损价")}><input className={inputClass} inputMode="decimal" value={plan.stop_price} onChange={(e) => setPlan({ ...plan, stop_price: e.target.value })} /></Field>
+                  <Field label={t("目标价（可选）")}><input className={inputClass} inputMode="decimal" value={plan.target_price} onChange={(e) => setPlan({ ...plan, target_price: e.target.value })} /></Field>
+                </div>
+                <Field label={t("买入理由")}><textarea className={textareaClass} rows={3} placeholder={t("为什么是这只、为什么是现在")} value={plan.reason} onChange={(e) => setPlan({ ...plan, reason: e.target.value })} /></Field>
+                <ActionButton
+                  className="w-full sm:w-auto"
+                  onAction={async () => {
+                    const tenTradingDays = todayCn(14);
+                    await send("/api/plans", "POST", {
+                      code: plan.code.trim(),
+                      buy_price: Number(plan.buy_price),
+                      stop_price: Number(plan.stop_price),
+                      target_price: plan.target_price ? Number(plan.target_price) : null,
+                      time_stop: tenTradingDays,
+                      reason: plan.reason,
+                    });
+                    setPlan({ code: "", buy_price: "", stop_price: "", target_price: "", reason: "" });
+                    await rules.mutate();
+                  }}
+                >
+                  {t("保存计划")}
+                </ActionButton>
               </div>
-              <Field label={t("买入理由")}><textarea className={textareaClass} rows={3} placeholder={t("为什么是这只、为什么是现在")} value={plan.reason} onChange={(e) => setPlan({ ...plan, reason: e.target.value })} /></Field>
-              <ActionButton
-                className="w-full sm:w-auto"
-                onAction={async () => {
-                  const tenTradingDays = todayCn(14);
-                  await send("/api/plans", "POST", {
-                    code: plan.code.trim(),
-                    buy_price: Number(plan.buy_price),
-                    stop_price: Number(plan.stop_price),
-                    target_price: plan.target_price ? Number(plan.target_price) : null,
-                    time_stop: tenTradingDays,
-                    reason: plan.reason,
-                  });
-                  setPlan({ code: "", buy_price: "", stop_price: "", target_price: "", reason: "" });
-                  await rules.mutate();
-                }}
-              >
-                {t("保存计划")}
-              </ActionButton>
+              <Ladder buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} target={plan.target_price ? Number(plan.target_price) : null} />
             </div>
-            <Ladder buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} target={plan.target_price ? Number(plan.target_price) : null} />
-          </div>
-        </Plate>
-
-        <div className="grid gap-16 lg:grid-cols-2 lg:gap-12">
+          </Plate>
+          <div className="flex flex-col gap-16">
           <Plate label={t("提醒记录")}>
             {events.data?.length ? (
               <ol className="relative ml-1 border-l border-line-2">
@@ -403,6 +404,7 @@ export default function Alerts() {
               </ul>
             </Plate>
           )}
+          </div>
         </div>
       </div>
     </Page>

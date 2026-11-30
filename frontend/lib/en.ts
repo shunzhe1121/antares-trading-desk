@@ -10,6 +10,7 @@ export const EN: Record<string, string> = {
   "设置": "Settings",
   "正在下载行情…": "Downloading prices…",
   "主导航": "Main navigation",
+  "心宿二：大小是净资产，亮度和星风是今天的盈亏，尘盘倾斜是杠杆，外圈亮着的弧是今天还剩的亏损额度。可拖动，点一下有耀斑。": "Antares: its size is net assets, its brightness and stellar wind today's P&L, the dust disc tilts with leverage, and the lit arc of the outer ring is the loss budget left today. Drag to turn it; click for a flare.",
   "今天清仓": "Sold out today",
   "导入成交": "Import fills",
   "拖入券商导出的 .xls / .csv，或连上同花顺投资账本自动同步。两边有重复的成交会自动跳过。": "Drop a broker export (.xls / .csv), or link Tonghuashun's investment ledger to sync on its own. Fills present in both are skipped.",
