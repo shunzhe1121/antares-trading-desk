@@ -25,15 +25,15 @@ def test_classify_common_operations():
 
 def test_newest_first_export_is_replayed_in_order_and_unfilled_orders_skipped():
     data = tsv([
-        "20260804\t123280\t新代码\t证券买入\t10000\t0.000\t0\t0\t0\t0\t0\t0",
-        "20260408\t159202\t恒指互联\t证券卖出\t10000\t0.915\t9150\t9149\t1\t0\t0\t0",
-        "20260408\t159202\t恒指互联\t证券买入\t10000\t0.910\t9100\t-9101\t1\t0\t0\t10000",
-        "20260408\t159202\t恒指互联\t证券卖出\t10000\t0.912\t9120\t9119\t1\t0\t0\t0",
-        "20260407\t159202\t恒指互联\t证券买入\t10000\t0.885\t8850\t-8851\t1\t0\t0\t10000",
+        "20260302\t123000\t新代码\t证券买入\t10000\t0.000\t0\t0\t0\t0\t0\t0",
+        "20260211\t159920\t恒生ETF\t证券卖出\t10000\t1.215\t12150\t12149\t1\t0\t0\t0",
+        "20260211\t159920\t恒生ETF\t证券买入\t10000\t1.210\t12100\t-12101\t1\t0\t0\t10000",
+        "20260211\t159920\t恒生ETF\t证券卖出\t10000\t1.212\t12120\t12119\t1\t0\t0\t0",
+        "20260210\t159920\t恒生ETF\t证券买入\t10000\t1.185\t11850\t-11851\t1\t0\t0\t10000",
     ])
     rows = parse_broker_export(data)
     assert [r.kind for r in rows] == ["BUY", "SELL", "BUY", "SELL"]  # chronological, bond subscription dropped
-    assert rows[0].trade_date == date(2026, 4, 7)
+    assert rows[0].trade_date == date(2026, 2, 10)
 
 
 def test_merge_keeps_legit_identical_fills_but_drops_cross_source_duplicates():
@@ -68,12 +68,12 @@ def test_name_only_margin_rows_match_coded_rows_from_another_source(app_env):
     from app.importers.common import NormalizedRow
 
     def row(code):
-        return NormalizedRow(trade_date=_d(2026, 9, 8), kind="BUY", code=code, name="海光信息", qty=200, price=241.67,
-                             amount=48334, cash_delta=-48334, source="x")
+        return NormalizedRow(trade_date=_d(2026, 9, 8), kind="BUY", code=code, name="中芯国际", qty=200, price=100.00,
+                             amount=20000, cash_delta=-20000, source="x")
 
     with session_scope() as s:
         user = services.get_user(s)
         first = services.import_rows(s, user, [row("")])
-        second = services.import_rows(s, user, [row("688041")])
+        second = services.import_rows(s, user, [row("688981")])
         assert first["added"] == 1 and second["added"] == 0
-        assert [e["code"] for e in services.load_events(s, user)] == ["688041"]
+        assert [e["code"] for e in services.load_events(s, user)] == ["688981"]

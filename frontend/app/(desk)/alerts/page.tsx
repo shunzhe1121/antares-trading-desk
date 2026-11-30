@@ -323,7 +323,7 @@ export default function Alerts() {
               <p className="mb-2 text-[12px] text-ink-2">{t("加一条价格提醒")}</p>
               <Segmented value={price.kind} onChange={(k) => setPrice({ ...price, kind: k })} options={[{ value: "PRICE_BELOW", label: t("跌破") }, { value: "PRICE_ABOVE", label: t("突破") }]} />
             </div>
-            <Field label={t("股票代码")}><input className={inputClass} inputMode="numeric" maxLength={6} placeholder="002354" value={price.code} onChange={(e) => setPrice({ ...price, code: e.target.value })} /></Field>
+            <Field label={t("股票代码")}><input className={inputClass} inputMode="numeric" maxLength={6} placeholder="000651" value={price.code} onChange={(e) => setPrice({ ...price, code: e.target.value })} /></Field>
             <Field label={t("价格")}><input className={inputClass} inputMode="decimal" placeholder="6.50" value={price.threshold} onChange={(e) => setPrice({ ...price, threshold: e.target.value })} /></Field>
             <ActionButton
               onAction={async () => {

@@ -131,21 +131,21 @@ def test_history_sources_parse_and_fall_back(monkeypatch):
         if "gtimg" in url:
             raise sources.httpx.ConnectError("blocked")
         if "sina" in url:
-            assert params["symbol"] == "sz002354"
+            assert params["symbol"] == "sz000651"
             return _Resp([{"day": "2026-11-25", "close": "6.40"}, {"day": "2026-11-26", "close": "6.45"}, {"day": "2026-11-27", "close": "0"}])
         raise AssertionError(url)
 
     monkeypatch.setattr(sources.httpx, "get", fake_get)
     chain = sources.daily_chain()
-    got = chain("002354", date(2026, 11, 1), date(2026, 11, 27))
+    got = chain("000651", date(2026, 11, 1), date(2026, 11, 27))
     assert got == {date(2026, 11, 25): 6.40, date(2026, 11, 26): 6.45}
     st = {s["name"]: s for s in chain.status()}
     assert st["腾讯"]["error"].startswith("ConnectError") and st["新浪"]["ok_at"]
     # after three straight failures Tencent is skipped instead of costing a timeout every time
-    chain("002354", date(2026, 11, 1), date(2026, 11, 27))
-    chain("002354", date(2026, 11, 1), date(2026, 11, 27))
+    chain("000651", date(2026, 11, 1), date(2026, 11, 27))
+    chain("000651", date(2026, 11, 1), date(2026, 11, 27))
     n = sum("gtimg" in u for u in calls)
-    chain("002354", date(2026, 11, 1), date(2026, 11, 27))
+    chain("000651", date(2026, 11, 1), date(2026, 11, 27))
     assert sum("gtimg" in u for u in calls) == n == 3
 
 
@@ -159,18 +159,18 @@ def test_tencent_and_eastmoney_formats(monkeypatch):
             assert "param=sh600519,day,2026-11-01,2026-11-27" in url
             return _Resp({"data": {"sh600519": {"day": [["2026-11-26", "1500", "1510.5", "1520", "1490", "100"], ["2026-11-27", "1510", "1505", "1515", "1500", "90", {"nd": "x"}]]}}})
         if "kline/get" in url:
-            assert params["secid"] == "0.159202"
+            assert params["secid"] == "0.159920"
             return _Resp({"data": {"klines": ["2026-11-26,0.731", "2026-11-27,0.735"]}})
         if "qt.gtimg" in url:
-            return _Resp(text='v_sz002354="51~天娱数科~002354~6.45~6.38~6.40";\nv_sh600000="1~停牌~600000~0.00~9.10~0.00";')
+            return _Resp(text='v_sz000651="51~格力电器~000651~6.45~6.38~6.40";\nv_sh600000="1~停牌~600000~0.00~9.10~0.00";')
         raise AssertionError(url)
 
     monkeypatch.setattr(sources.httpx, "get", fake_get)
     assert sources.tencent_daily("600519", date(2026, 11, 1), date(2026, 11, 27)) == {date(2026, 11, 26): 1510.5, date(2026, 11, 27): 1505.0}
-    assert sources.eastmoney_daily("159202", date(2026, 11, 1), date(2026, 11, 27))[date(2026, 11, 27)] == 0.735
-    q = sources.tencent_quotes(["002354", "600000"])
-    assert list(q) == ["002354"] and q["002354"]["name"] == "天娱数科" and q["002354"]["prev_close"] == 6.38
-    assert sources.market_of("830799") == "bj" and sources.market_of("159202") == "sz" and sources.market_of("510300") == "sh"
+    assert sources.eastmoney_daily("159920", date(2026, 11, 1), date(2026, 11, 27))[date(2026, 11, 27)] == 0.735
+    q = sources.tencent_quotes(["000651", "600000"])
+    assert list(q) == ["000651"] and q["000651"]["name"] == "格力电器" and q["000651"]["prev_close"] == 6.38
+    assert sources.market_of("830799") == "bj" and sources.market_of("159920") == "sz" and sources.market_of("510300") == "sh"
 
 
 def test_guarded_provider_gives_up_on_a_hanging_site_and_pauses_it():
@@ -265,7 +265,7 @@ def test_market_wide_sources_parse_the_sites_formats(monkeypatch):
             ]
             return _Resp({"data": {"total": 4, "diff": rows}})
         if "ulist.np" in url and "f100" in params["fields"]:
-            return _Resp({"data": {"diff": [{"f12": "002192", "f100": "能源金属"}, {"f12": "600519", "f100": "白酒Ⅱ"}]}})
+            return _Resp({"data": {"diff": [{"f12": "601318", "f100": "保险Ⅱ"}, {"f12": "600519", "f100": "白酒Ⅱ"}]}})
         if "getTopicZDFenBu" in url:
             return _Resp({"data": {"qdate": 20261127, "fenbu": [{"-1": 71}, {"-11": 0}, {"0": 12}, {"11": 417}, {"10": 1332}]}})
         if "getTopicZTPool" in url:
@@ -303,7 +303,7 @@ def test_market_wide_sources_parse_the_sites_formats(monkeypatch):
     concept = sources.em_boards("concept", 10, True)
     assert [b["name"] for b in concept] == ["历史新高"]  # boards with no trade yet are skipped
     assert sources.em_board_history("BK1015", 2) == [(date(2026, 11, 26), 0.001), (date(2026, 11, 27), 0.0776)]
-    assert sources.em_industries(["002192", "600519"]) == {"002192": "能源金属", "600519": "白酒Ⅱ"}
+    assert sources.em_industries(["601318", "600519"]) == {"601318": "保险Ⅱ", "600519": "白酒Ⅱ"}
 
 
 def test_limit_summary_distribution_and_rotation():
@@ -421,7 +421,7 @@ def test_reverse_repo_is_a_cash_loan_not_a_sale():
     from app.importers.common import is_repo
 
     assert is_repo("131810") and is_repo("204001") and is_repo("", "Ｒ-001") and is_repo("", "GC001")
-    assert not is_repo("002594", "比亚迪") and not is_repo("159202") and not is_repo("600000")
+    assert not is_repo("002594", "比亚迪") and not is_repo("159920") and not is_repo("600000")
 
     d0, d1, d2 = date(2026, 4, 29), date(2026, 4, 30), date(2026, 5, 6)
     lend = {**ev(d1, "REPO", "131810", 1540, 100.0, name="Ｒ-001"), "amount": 154000.0, "cash_delta": -154001.54}

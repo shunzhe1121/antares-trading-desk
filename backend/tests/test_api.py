@@ -8,7 +8,7 @@ from .conftest import FakeProvider, weekdays
 
 def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
     days = weekdays(date.today(), 30)
-    closes = {"300394": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
+    closes = {"000858": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     monkeypatch.setenv("ANTARES_SIGNAL_API_KEY", "k")
     from app import config
@@ -20,7 +20,7 @@ def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
         snap = {
             "as_of": days[-1].isoformat(),
             "account": {"total_asset": 20000, "total_liability": 5000, "available_funds": 0},
-            "trades": [{"accountType": "2", "stockCode": "300394", "stockName": "天孚通信", "entryPrice": str(100 + 20),
+            "trades": [{"accountType": "2", "stockCode": "000858", "stockName": "五粮液", "entryPrice": str(100 + 20),
                         "entryCount": "100", "entryMoney": str(100 * 120), "entryDate": days[20].isoformat(), "opName": "买入", "feeTotal": "5"}],
         }
         r = c.post("/api/import", files={"file": ("snap.json", json.dumps(snap).encode(), "application/json")})
@@ -34,16 +34,16 @@ def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
         assert d["margin"]["liability"] == 5000
 
         pos = c.get("/api/positions").json()["positions"][0]
-        assert pos["code"] == "300394" and pos["qty"] == 100
+        assert pos["code"] == "000858" and pos["qty"] == 100
 
         rules = c.get("/api/rules").json()["rules"]
         assert any(x["kind"] == "LEVERAGE_MAX" for x in rules)
-        assert c.post("/api/rules", json={"kind": "PRICE_BELOW", "code": "300394", "threshold": 90}).status_code == 200
+        assert c.post("/api/rules", json={"kind": "PRICE_BELOW", "code": "000858", "threshold": 90}).status_code == 200
 
-        assert c.post("/api/plans", json={"code": "300394", "buy_price": 120, "stop_price": 130}).status_code == 400
+        assert c.post("/api/plans", json={"code": "000858", "buy_price": 120, "stop_price": 130}).status_code == 400
 
-        assert c.post("/api/signals", json={"strategy": "t", "code": "300394", "side": "buy"}, headers={"x-api-key": "bad"}).status_code == 401
-        assert c.post("/api/signals", json={"strategy": "t", "code": "300394", "side": "buy"}, headers={"x-api-key": "k"}).status_code == 200
+        assert c.post("/api/signals", json={"strategy": "t", "code": "000858", "side": "buy"}, headers={"x-api-key": "bad"}).status_code == 401
+        assert c.post("/api/signals", json={"strategy": "t", "code": "000858", "side": "buy"}, headers={"x-api-key": "k"}).status_code == 200
 
         eq = c.get("/api/equity").json()["series"]
         bought = [r for r in eq if r["buy"]]
@@ -72,15 +72,15 @@ def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
         c.patch(f"/api/rules/{r['id']}", json={"kind": r["kind"], "threshold": 1.8})
         assert c.get("/api/settings").json()["margin_warn"] == 1.8
 
-        focus = c.get("/api/stock/300394?days=60").json()
-        assert focus["name"] == "天孚通信" and focus["qty"] == 100
+        focus = c.get("/api/stock/000858?days=60").json()
+        assert focus["name"] == "五粮液" and focus["qty"] == 100
         assert len(focus["closes"]) == len(days)
         assert focus["fills"] == [{"date": days[20].isoformat(), "side": "buy", "price": 120.0, "qty": 100.0}]
 
 
 def test_archive_lists_every_round_and_what_happened_after_selling(app_env):
     days = weekdays(date.today(), 40)
-    closes = {"300394": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
+    closes = {"000858": {d: 100 + i for i, d in enumerate(days)}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config
 
@@ -88,7 +88,7 @@ def test_archive_lists_every_round_and_what_happened_after_selling(app_env):
     from app.main import app
 
     def trade(day, op, qty, price):
-        return {"accountType": "1", "stockCode": "300394", "stockName": "天孚通信", "entryPrice": str(price), "entryCount": str(qty),
+        return {"accountType": "1", "stockCode": "000858", "stockName": "五粮液", "entryPrice": str(price), "entryCount": str(qty),
                 "entryMoney": str(qty * price), "entryDate": day.isoformat(), "opName": op, "feeTotal": "0"}
 
     with TestClient(app) as c:
@@ -106,7 +106,7 @@ def test_archive_lists_every_round_and_what_happened_after_selling(app_env):
         (stock,) = a["stocks"]
         assert stock["rounds"] == 2 and stock["wins"] == 1 and stock["holding"] is True
 
-        d = c.get("/api/archive/300394").json()
+        d = c.get("/api/archive/000858").json()
         assert len(d["fills"]) == 3 and not d["history_pending"] and d["closes"][0]["date"] == days[0].isoformat()
         assert [x["avg_cost"] for x in d["cost_steps"]] == [105.0, None, 130.0]
         assert [r["closed"] for r in d["rounds"]] == [days[15].isoformat(), None]
@@ -134,7 +134,7 @@ class FakeMarket(FakeProvider):
 
     def boards(self, level, top=None, ascending=False):
         if level == "l2":
-            return [{"code": "BK1", "name": "能源金属", "pct": 0.03}, {"code": "BK2", "name": "白酒Ⅱ", "pct": -0.01}, {"code": "BK3", "name": "电池", "pct": 0.05}]
+            return [{"code": "BK1", "name": "保险Ⅱ", "pct": 0.03}, {"code": "BK2", "name": "白酒Ⅱ", "pct": -0.01}, {"code": "BK3", "name": "电池", "pct": 0.05}]
         if level == "l1":
             return [{"code": "BKA", "name": "有色金属", "pct": 0.02}, {"code": "BKB", "name": "食品饮料", "pct": -0.01}]
         return [{"code": "BKC", "name": "锂矿概念", "pct": 0.04}][:top]
@@ -144,12 +144,12 @@ class FakeMarket(FakeProvider):
         return [(d, 0.01 if code == "BKA" else -0.005) for d in self.days[-days:]]
 
     def industries(self, codes):
-        return {c: "能源金属" for c in codes}
+        return {c: "保险Ⅱ" for c in codes}
 
 
 def test_market_mood_boards_and_rotation(app_env):
     days = weekdays(date.today(), 30)
-    closes = {"002192": {d: 40.0 for d in days}, "510300": {d: 4.0 for d in days}}
+    closes = {"601318": {d: 40.0 for d in days}, "510300": {d: 4.0 for d in days}}
     fake = FakeMarket(closes, days)
     app_env.set_provider(fake)
     from app import config, db, services
@@ -158,7 +158,7 @@ def test_market_mood_boards_and_rotation(app_env):
     from app.main import app
 
     with TestClient(app) as c:
-        trade = {"accountType": "1", "stockCode": "002192", "stockName": "融捷股份", "entryPrice": "40", "entryCount": "100",
+        trade = {"accountType": "1", "stockCode": "601318", "stockName": "中国平安", "entryPrice": "40", "entryCount": "100",
                  "entryMoney": "4000", "entryDate": days[-3].isoformat(), "opName": "买入", "feeTotal": "0"}
         snap = {"as_of": days[-1].isoformat(), "account": {"total_asset": 4000, "total_liability": 0}, "trades": [trade]}
         assert c.post("/api/import", files={"file": ("s.json", json.dumps(snap).encode(), "application/json")}).json()["added"] == 1
@@ -178,7 +178,7 @@ def test_market_mood_boards_and_rotation(app_env):
 
         b = c.get("/api/market/boards").json()
         h = b["holdings"][0]
-        assert h["code"] == "002192" and h["industry"] == "能源金属" and h["board"] == {"code": "BK1", "pct": 0.03, "rank": 2, "of": 3}
+        assert h["code"] == "601318" and h["industry"] == "保险Ⅱ" and h["board"] == {"code": "BK1", "pct": 0.03, "rank": 2, "of": 3}
 
         hist = c.get("/api/market/history").json()
         assert [d["zt"] for d in hist["mood"]][-4:] == [3, 3, 3, 3] and hist["mood"][-1]["up"] == 3000
@@ -188,7 +188,7 @@ def test_market_mood_boards_and_rotation(app_env):
 
 def test_close_review_uses_the_model_only_when_it_stays_out_of_advice(app_env, monkeypatch):
     days = weekdays(date.today(), 30)
-    closes = {"300394": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
+    closes = {"000858": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config
     from app.ai import llm
@@ -197,7 +197,7 @@ def test_close_review_uses_the_model_only_when_it_stays_out_of_advice(app_env, m
     from app.main import app
 
     def trade(day, op, qty, price):
-        return {"accountType": "1", "stockCode": "300394", "stockName": "天孚通信", "entryPrice": str(price), "entryCount": str(qty),
+        return {"accountType": "1", "stockCode": "000858", "stockName": "五粮液", "entryPrice": str(price), "entryCount": str(qty),
                 "entryMoney": str(qty * price), "entryDate": day.isoformat(), "opName": op, "feeTotal": "0"}
 
     day = days[-1]
@@ -216,7 +216,7 @@ def test_close_review_uses_the_model_only_when_it_stays_out_of_advice(app_env, m
         conn = c.put("/api/connections", json={"llm_provider": "openai", "llm_base_url": "https://api.deepseek.com", "llm_model": "m1", "llm_api_key": "sk-secret-1234"}).json()
         assert conn["llm"]["ready"] and conn["llm"]["key_hint"] == "…1234" and "sk-secret" not in json.dumps(conn)
         assert c.get("/api/reviews").json()["ai"]["model"] == "m1"
-        monkeypatch.setattr(llm, "complete", lambda cfg, system, user, **kw: sent.append(user) or "### 今天\n你补仓了天孚通信。")
+        monkeypatch.setattr(llm, "complete", lambda cfg, system, user, **kw: sent.append(user) or "### 今天\n你补仓了五粮液。")
         r = c.post(f"/api/reviews/{day}").json()
         assert r["source"] == "ai" and r["model"] == "m1" and "补仓" in r["text"]
         assert "不给任何买入" in review_prompt() and '"tags"' in sent[-1]
@@ -384,7 +384,7 @@ def test_push_robots_and_model_are_set_on_the_page_and_kept_sealed(app_env, monk
 def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypatch):
     """Signal key, push switches, codes for name-only trades, clearing the records: no file edits needed."""
     days = weekdays(date.today(), 20)
-    closes = {"300394": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
+    closes = {"000858": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}
     app_env.set_provider(FakeProvider(closes, days))
     from app import config, jobs
 
@@ -392,7 +392,7 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
     from app.main import app
 
     with TestClient(app) as c:
-        sig = {"strategy": "t", "code": "300394", "side": "buy"}
+        sig = {"strategy": "t", "code": "000858", "side": "buy"}
         assert c.post("/api/signals", json=sig, headers={"x-api-key": ""}).status_code == 401
         key = c.post("/api/connections/signal-key").json()["key"]
         conn = c.get("/api/connections").json()

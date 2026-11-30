@@ -58,7 +58,7 @@
 curl -X POST http://localhost:3000/api/signals \
   -H "x-api-key: <设置页生成的密钥>" \
   -H "content-type: application/json" \
-  -d '{"strategy":"ma-breakout","code":"300394","side":"buy","price":160.5,"reason":"放量突破60日线"}'
+  -d '{"strategy":"ma-breakout","code":"000858","side":"buy","price":160.5,"reason":"放量突破60日线"}'
 ```
 
 收到后推送到你的群里，由你手动决定是否下单。
