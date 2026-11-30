@@ -455,28 +455,12 @@ export function TzzbRow() {
       </Row>
     );
   return (
-    <Row
-      title={t("同花顺投资账本")}
-      note={t("已连接")}
-      action={
-        <>
-          <ActionButton
-            variant="ghost"
-            onAction={async () => {
-              await send("/api/tzzb", "DELETE");
-              setNote(null);
-              await mutate();
-            }}
-          >
-            {t("断开")}
-          </ActionButton>
-          <ActionButton variant="tinted" onAction={sync}>
-            {t("立即同步")}
-          </ActionButton>
-        </>
-      }
-    >
-      <div className="flex flex-col gap-3">
+    <Row title={t("同花顺投资账本")} note={t("已连接")}>
+      <div className="flex flex-col items-start gap-3">
+        <p className={clsx("flex items-center gap-2 text-[13px] md:pt-2", data.last_error ? "text-ink" : "text-ink-3")}>
+          <Dot on={!data.last_error && !!data.last_sync} />
+          {note ?? status}
+        </p>
         <Segmented
           value={data.schedule}
           onChange={async (v) => {
@@ -485,19 +469,25 @@ export function TzzbRow() {
           }}
           options={[
             { value: "close", label: t("收盘后") },
-            { value: "twice", label: t("午间和收盘后") },
-            { value: "off", label: t("不自动") },
+            { value: "twice", label: t("午间+收盘") },
+            { value: "off", label: t("手动") },
           ]}
         />
-        <p
-          className={clsx(
-            "flex items-center gap-2 text-[13px]",
-            data.last_error ? "text-ink" : "text-ink-3",
-          )}
-        >
-          <Dot on={!data.last_error && !!data.last_sync} />
-          {note ?? status}
-        </p>
+        <div className="flex flex-wrap items-center gap-4">
+          <ActionButton variant="tinted" onAction={sync}>
+            {t("立即同步")}
+          </ActionButton>
+          <button
+            onClick={async () => {
+              await send("/api/tzzb", "DELETE");
+              setNote(null);
+              await mutate();
+            }}
+            className="text-[13px] font-[650] text-ink-3 underline decoration-line-2 underline-offset-4 hover:text-ink"
+          >
+            {t("断开")}
+          </button>
+        </div>
       </div>
     </Row>
   );

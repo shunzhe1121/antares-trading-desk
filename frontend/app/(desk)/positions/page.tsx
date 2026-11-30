@@ -15,7 +15,7 @@ import { todayCn } from "@/lib/format";
 
 const FocusChart = dynamic(() => import("@/components/desk/FocusChart"), { ssr: false });
 
-type Payload = { as_of: string; total_mv: number; positions: Position[]; margin: Margin };
+type Payload = { as_of: string; total_mv: number; positions: Position[]; margin: Margin; today_pnl: number | null; closed_today: { code: string; name: string; day_pnl: number }[] };
 const money = (v: number | null | undefined) => (!v ? undefined : v > 0 ? "var(--up)" : "var(--down)");
 
 /** The ledger: one hairline row per holding, the picked one lit. */
@@ -156,7 +156,8 @@ export default function Positions() {
   }, [focus, positions]);
   const m = data?.margin;
   const total = data?.total_mv ?? 0;
-  const dayPnl = positions.reduce((s, p) => s + (p.day_pnl ?? 0), 0);
+  // the day's total, as on the home page: it includes stocks sold out today (listed under the holdings)
+  const dayPnl = data?.today_pnl ?? positions.reduce((s, p) => s + (p.day_pnl ?? 0), 0);
   const floatPnl = positions.reduce((s, p) => s + p.pnl, 0);
   const picked = positions.find((p) => p.code === focus);
   const boards = useBoards().data;
@@ -195,6 +196,16 @@ export default function Positions() {
 
           <Plate label={t("清单")}>
             {positions.length ? <Ledger positions={positions} total={total} focus={focus} onPick={setFocus} /> : <Empty>{t("暂无持仓")}</Empty>}
+            {data?.closed_today.length ? (
+              <p className="mt-4 flex flex-wrap items-baseline gap-x-5 gap-y-1 border-t border-line pt-4 text-[13px] tabular-nums">
+                <span className="text-ink-3">{t("今天清仓")}</span>
+                {data.closed_today.map((c) => (
+                  <span key={c.code}>
+                    {c.name} <span style={{ color: money(c.day_pnl) }}>{signedYuan(c.day_pnl)}</span>
+                  </span>
+                ))}
+              </p>
+            ) : null}
           </Plate>
 
           <Plate label={t("两融")} help={t("负债和现金取自最近一次快照（{d}），市值按最新价。", { d: m?.as_of ?? t("无") })} side>

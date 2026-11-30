@@ -429,3 +429,20 @@ def test_reverse_repo_is_a_cash_loan_not_a_sale():
     rows = daily_pnl([lend, back], [d0, d1, d2], lambda c, d: None)
     assert [round(r["pnl"] or 0, 2) for r in rows] == [0.0, -1.54, 3.90]  # the fee, then the interest
     assert all(not r["missing"] for r in rows)
+
+
+def test_day_pnl_by_stock_adds_up_to_the_day_including_stocks_sold_out():
+    from datetime import date
+
+    from app.engine.ledger import daily_pnl, day_pnl_by_code
+
+    d0, d1 = date(2026, 3, 2), date(2026, 3, 3)
+    ev = lambda d, k, c, q, p: {"trade_date": d, "trade_time": None, "kind": k, "code": c, "name": c, "qty": q, "price": p, "amount": q * p, "fees": 0.0, "cash_delta": 0.0}  # noqa: E731
+    events = [ev(d0, "BUY", "600519", 100, 1500.0), ev(d0, "BUY", "601318", 1000, 48.0),
+              ev(d1, "SELL", "601318", 1000, 50.0),  # sold out today, above yesterday's close
+              ev(d1, "BUY", "600036", 1000, 34.0)]  # bought today, closes higher
+    closes = {("600519", d0): 1500.0, ("600519", d1): 1520.0, ("601318", d0): 49.0, ("601318", d1): 51.0, ("600036", d1): 35.0}
+    close = lambda c, d: closes.get((c, d))  # noqa: E731
+    parts = day_pnl_by_code(events, d0, d1, close)
+    assert parts == {"600519": 2000.0, "601318": 1000.0, "600036": 1000.0}
+    assert abs(sum(parts.values()) - daily_pnl(events, [d0, d1], close)[-1]["pnl"]) < 1e-6

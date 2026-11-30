@@ -301,3 +301,36 @@ def daily_pnl(
         out.append({"day": day, "mv": mv_now, "pnl": pnl, "transfer": f.get("transfer", 0.0), "missing": sorted(missing)})
         prev = day
     return out
+
+
+def day_pnl_by_code(events: list[dict], prev_day: date, day: date, close: "callable[[str, date], float | None]") -> dict[str, float]:
+    """One day's P&L per security, by the same rule as daily_pnl, so the parts add up to the day's total:
+    value at the close - value at the previous close - bought + sold + dividends - taxes. A security sold out
+    today is included (its gain or loss is part of today's), with value zero at the close."""
+    key = lambda e: e["code"] or f"N:{e['name']}"  # noqa: E731
+    qty = holdings_qty_by_day(events, [prev_day, day])
+    q0, q1 = qty[prev_day], qty[day]
+    flow: dict[str, float] = defaultdict(float)
+    traded_px: dict[str, float] = {}
+    for e in events:
+        if e["trade_date"] != day:
+            continue
+        k, amount = e["kind"], e["amount"] or e["qty"] * e["price"]
+        if k == "BUY":
+            flow[key(e)] -= amount + e["fees"]
+            traded_px[key(e)] = e["price"]
+        elif k == "SELL":
+            flow[key(e)] += amount - e["fees"]
+            traded_px[key(e)] = e["price"]
+        elif k == "DIVIDEND":
+            flow[key(e)] += abs(e["cash_delta"])
+        elif k == "TAX":
+            flow[key(e)] -= abs(e["cash_delta"])
+    out = {}
+    for code in set(q0) | set(q1) | set(flow):
+        p0, p1 = close(code, prev_day), close(code, day)
+        p0 = p0 if p0 is not None else (p1 if p1 is not None else traded_px.get(code, 0.0))
+        p1 = p1 if p1 is not None else p0
+        out[code] = q1.get(code, 0.0) * p1 - q0.get(code, 0.0) * p0 + flow[code]
+    return out
+

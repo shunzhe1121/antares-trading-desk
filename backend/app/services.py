@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .engine import leaks, mood, review
-from .engine.ledger import Fill, LedgerState, daily_pnl, replay
+from .engine.ledger import Fill, LedgerState, daily_pnl, day_pnl_by_code, replay
 from .engine.benchmark import versus_benchmark
 from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
 from .market.provider import get_provider
@@ -61,6 +61,7 @@ def remember_names(s: Session, rows: list[NormalizedRow]) -> None:
 
 def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
     """Insert rows, skipping ones already in the database (same identity, up to the same count)."""
+    received = len(rows)
     remember_names(s, rows)
     # Bring rows already stored by name only up to date, so name-only and coded copies of one fill match.
     resolve_missing_codes(s, user, use_provider=False)
@@ -73,6 +74,7 @@ def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
         if not r.code and r.name in names:
             r.code = names[r.name]
 
+    rows, removed = _by_precedence(s, user, rows)
     incoming = Counter(r.identity() for r in rows)
     existing = Counter(
         dict(
@@ -100,7 +102,51 @@ def import_rows(s: Session, user: User, rows: list[NormalizedRow]) -> dict:
         )
         added += 1
     s.flush()
-    return {"received": len(rows), "added": added, "skipped": len(rows) - added}
+    return {"received": received, "added": added - removed, "skipped": received - added}
+
+
+# 同花顺投资账本 lists one row per order at its average price; broker exports list every fill. The same day's
+# trading in a stock therefore never matches row by row across the two, so they are reconciled per
+# (day, side, stock): fill-level rows win, and an order-level source replaces its own earlier copy (an order
+# still filling at a midday sync has a different size and average by the close).
+ORDER_LEVEL_SOURCES = ("mcp:",)
+
+
+def _order_level(source: str) -> bool:
+    return source.startswith(ORDER_LEVEL_SOURCES)
+
+
+def _same_trading(s: Session, user: User, day: date, kind: str, code: str, name: str) -> list[Trade]:
+    match = (Trade.code == code) | ((Trade.code == "") & (Trade.name == name)) if code else (Trade.name == name)
+    return list(s.scalars(select(Trade).where(Trade.user_id == user.id, Trade.trade_date == day, Trade.kind == kind, match)))
+
+
+def _by_precedence(s: Session, user: User, rows: list[NormalizedRow]) -> tuple[list[NormalizedRow], int]:
+    """Drop incoming order-level buys and sells already covered by fill-level ones, and delete stored rows the
+    incoming ones supersede. Returns the rows left to insert and how many stored rows were deleted."""
+    groups: dict[tuple, list[NormalizedRow]] = defaultdict(list)
+    keep: list[NormalizedRow] = []
+    for r in rows:
+        if r.kind in ("BUY", "SELL"):
+            groups[(r.trade_date, r.kind, r.code, r.name, _order_level(r.source))].append(r)
+        else:
+            keep.append(r)
+    removed = 0
+    for (day, kind, code, name, order_level), group in groups.items():
+        stored = _same_trading(s, user, day, kind, code, name)
+        if order_level:
+            if any(not _order_level(t.source) for t in stored):
+                continue  # the broker's fill-level records already cover this
+            stale = [t for t in stored if _order_level(t.source)]
+        else:
+            stale = [t for t in stored if _order_level(t.source)]
+        for t in stale:
+            s.delete(t)
+        removed += len(stale)
+        keep += group
+    if removed:
+        s.flush()
+    return keep, removed
 
 
 def save_snapshot(s: Session, user: User, meta: dict) -> None:
@@ -192,7 +238,8 @@ def repair_trades(s: Session, user: User) -> int:
     """Bring stored rows up to today's rules; safe to run any number of times.
 
     - rows filled with a code later keep a name-based dedup key: rewrite it to the code;
-    - reverse repos stored as stock buys / sells (older imports) become REPO rows.
+    - reverse repos stored as stock buys / sells (older imports) become REPO rows;
+    - order-level rows (同花顺投资账本) for a day and stock that also has fill-level rows are dropped.
     """
     fixed = 0
     for t in s.scalars(select(Trade).where(Trade.user_id == user.id, Trade.code != "", Trade.dedup_key.like("%|N:%"))):
@@ -202,6 +249,12 @@ def repair_trades(s: Session, user: User) -> int:
         if is_repo(t.code, t.name):
             t.dedup_key = t.dedup_key.replace(f"|{t.kind}|", f"|{REPO_KIND}|", 1)
             t.kind = REPO_KIND
+            fixed += 1
+    fill_level = {(t.trade_date, t.kind, t.code or t.name) for t in s.scalars(select(Trade).where(
+        Trade.user_id == user.id, Trade.kind.in_(["BUY", "SELL"]), ~Trade.source.startswith(ORDER_LEVEL_SOURCES[0])))}
+    for t in s.scalars(select(Trade).where(Trade.user_id == user.id, Trade.kind.in_(["BUY", "SELL"]), Trade.source.startswith(ORDER_LEVEL_SOURCES[0]))):
+        if (t.trade_date, t.kind, t.code or t.name) in fill_level:
+            s.delete(t)
             fixed += 1
     s.flush()
     return fixed
@@ -327,6 +380,9 @@ def positions_payload(ctx: dict, s: Session, user: User) -> dict:
     prev_day = days[-2] if len(days) > 1 else None
     rows = []
     total_mv = 0.0
+    # Today's P&L per stock on the same rule as the day's total (ledger.daily_pnl), so buys and sells made
+    # today count, and the parts, including stocks sold out today, add up to the figure on the home page.
+    by_code = day_pnl_by_code(ctx["events"], prev_day, last_day, book.close) if prev_day else {}
     for code, h in ctx["state"].holdings.items():
         prev = book.close(code, prev_day) if prev_day else None
         price = book.close(code, last_day) or prev
@@ -337,7 +393,7 @@ def positions_payload(ctx: dict, s: Session, user: User) -> dict:
             "code": code, "name": h.name, "qty": h.qty, "avg_cost": round(h.avg_cost, 4), "price": price,
             "mv": round(mv, 2), "pnl": round(mv - h.cost, 2), "pnl_pct": round(mv / h.cost - 1, 4) if h.cost else 0.0,
             "day_pct": round(price / prev - 1, 4) if prev else None,
-            "day_pnl": round((price - prev) * h.qty, 2) if prev else None,
+            "day_pnl": round(by_code[code], 2) if code in by_code else None,
             "hold_days": (ctx["today"] - h.first_open).days if h.first_open else None,
         })
     margin = margin_payload(s, user, total_mv)
@@ -363,7 +419,13 @@ def positions_payload(ctx: dict, s: Session, user: User) -> dict:
         r["history"] = past.get(r["code"], {"rounds": 0, "wins": 0, "pnl": 0.0})
         r["plan"] = plans.get(r["code"])
     rows.sort(key=lambda r: -r["mv"])
-    return {"as_of": last_day.isoformat(), "total_mv": round(total_mv, 2), "positions": rows, "margin": margin}
+    held = set(ctx["state"].holdings)
+    names = {e["code"] or f"N:{e['name']}": e["name"] for e in ctx["events"] if e["trade_date"] == last_day}
+    closed_today = sorted(({"code": c, "name": names.get(c, c), "day_pnl": round(v, 2)} for c, v in by_code.items() if c not in held and abs(v) >= 0.005),
+                          key=lambda r: -abs(r["day_pnl"]))
+    today_row = ctx["pnl"][-1] if ctx["pnl"] else None
+    return {"as_of": last_day.isoformat(), "total_mv": round(total_mv, 2), "positions": rows, "margin": margin, "closed_today": closed_today,
+            "today_pnl": round(today_row["pnl"], 2) if today_row and today_row["pnl"] is not None else None}
 
 
 def margin_payload(s: Session, user: User, total_mv: float | None = None) -> dict:
