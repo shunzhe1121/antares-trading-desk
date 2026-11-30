@@ -51,6 +51,9 @@ export type Position = {
 
 export type Margin = {
   as_of: string | null;
+  source?: string | null; // "manual" = typed in from the broker app
+  rolled_days?: number; // trading days rolled forward since as_of
+  interest_paid?: number;
   liability: number;
   cash?: number;
   total_asset: number;
@@ -105,7 +108,7 @@ export type ArchiveRound = {
 export type ArchiveStock = { code: string; name: string; rounds: number; wins: number; pnl: number; holding: boolean; first: string; last: string };
 
 export type Archive = {
-  summary: { rounds: number; win_rate: number | null; realized: number; avg_hold_days: number | null; since: string | null };
+  summary: { rounds: number; win_rate: number | null; realized: number; avg_hold_days: number | null; since: string | null; interest_paid: number };
   rounds: ArchiveRound[];
   stocks: ArchiveStock[];
 };

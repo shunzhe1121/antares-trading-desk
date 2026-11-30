@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import date
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -17,6 +18,12 @@ from ..clock import cn, today_cn
 from ..market.provider import get_provider
 
 router = APIRouter(prefix="/api")
+
+
+def plain(payload: dict) -> JSONResponse:
+    """Send a large payload of plain JSON types as it is. FastAPI otherwise walks every value through
+    jsonable_encoder first, which took longer than computing the archive."""
+    return JSONResponse(payload)
 
 
 def ctx_for(s: Session, lookback: int = 400):
@@ -67,33 +74,32 @@ def equity(days: int = 365, s: Session = Depends(get_session)):
         first = services.first_trade_day(s, services.get_user(s))
         days = (today_cn() - first).days + 5 if first else 365
     _, ctx = ctx_for(s, lookback=min(days, 5000))
-    return services.equity_payload(ctx)
+    return plain(services.equity_payload(ctx))
 
 
 @router.get("/leaks")
 def leak_report(days: int = 365, s: Session = Depends(get_session)):
     user, ctx = ctx_for(s, lookback=days)
-    return services.leaks_payload(ctx, s, user)
+    return plain(services.leaks_payload(ctx, s, user))
 
 
 @router.get("/margin")
 def margin(s: Session = Depends(get_session)):
-    user = services.get_user(s)
-    return services.margin_payload(s, user)
+    user, ctx = ctx_for(s, lookback=10)
+    return services.positions_payload(ctx, s, user)["margin"]
 
 
-class SnapshotIn(BaseModel):
-    as_of: date
-    total_asset: float
-    total_liability: float
-    cash: float = 0.0
+class BrokerMarginIn(BaseModel):
+    liability: float
+    maintenance_ratio: float  # 2.455 for 245.5%
 
 
 @router.post("/margin/snapshot")
-def margin_snapshot(body: SnapshotIn, s: Session = Depends(get_session)):
-    user = services.get_user(s)
-    services.save_snapshot(s, user, {**body.model_dump(), "source": "manual"})
-    return services.margin_payload(s, user)
+def margin_snapshot(body: BrokerMarginIn, s: Session = Depends(get_session)):
+    try:
+        return services.save_broker_margin(s, services.get_user(s), body.liability, body.maintenance_ratio)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
 
 
 # ------------------------------------------------------------ import
@@ -124,12 +130,12 @@ async def import_file(background: BackgroundTasks, file: UploadFile = File(...),
 @router.get("/archive")
 def archive(s: Session = Depends(get_session)):
     user, ctx = ctx_for(s, lookback=60)
-    return services.archive_payload(ctx, s, user)
+    return plain(services.archive_payload(ctx, s, user))
 
 
 @router.get("/archive/{code}")
 def archive_stock(code: str, s: Session = Depends(get_session)):
-    return services.archive_stock(s, services.get_user(s), code)
+    return plain(services.archive_stock(s, services.get_user(s), code))
 
 
 @router.get("/market/status")
@@ -202,6 +208,7 @@ class SettingsIn(BaseModel):
     daily_loss_enabled: bool | None = None
     margin_warn: float | None = None
     margin_call: float | None = None
+    margin_rate: float | None = None
     color_convention: str | None = None
 
 

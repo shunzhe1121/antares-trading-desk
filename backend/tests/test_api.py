@@ -415,6 +415,10 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
         jobs.weekly_report(send=True)
         assert pushed == ["[Antares] 周报"]
 
+        # the margin interest rate is set on the page and used for the daily interest
+        assert c.put("/api/settings", json={"margin_rate": 0.25}).status_code == 400
+        assert c.put("/api/settings", json={"margin_rate": 0.065}).json()["margin_rate"] == 0.065
+
         # a margin export without a code column: the user types the code on the page
         snap = {"as_of": days[-1].isoformat(), "account": {"total_asset": 30000, "total_liability": 0},
                 "trades": [{"accountType": "1", "stockCode": "", "stockName": "某某ETF", "entryPrice": "1.5", "entryCount": "1000",
@@ -446,3 +450,22 @@ def test_price_lines_show_the_price_of_shares_not_held(app_env):
         c.post("/api/rules", json={"kind": "PRICE_BELOW", "code": "600036", "threshold": 40})
         line = next(r for r in c.get("/api/rules").json()["rules"] if r["code"] == "600036")
         assert line["price"] == 41.5 and line["name"] == "招商银行"
+
+
+def test_broker_margin_figures_anchor_the_debt_and_survive_a_sync(app_env):
+    days = weekdays(today_cn(), 10)
+    app_env.set_provider(FakeProvider({"000858": {d: 100.0 for d in days}, "510300": {d: 4.0 for d in days}}, days))
+    from app.main import app
+
+    with TestClient(app) as c:
+        trade = {"accountType": "2", "stockCode": "000858", "stockName": "五粮液", "entryPrice": "100", "entryCount": "1000",
+                 "entryMoney": "100000", "entryDate": days[-3].isoformat(), "opName": "买入", "feeTotal": "0"}
+        snap = {"as_of": days[-1].isoformat(), "account": {"total_asset": 90000, "total_liability": 10000}, "trades": [trade]}
+        c.post("/api/import", files={"file": ("snap.json", json.dumps(snap).encode(), "application/json")})
+        # holdings 100k; the broker says debt 40k at a 260% ratio, so 4k of cash is left
+        m = c.post("/api/margin/snapshot", json={"liability": 40000, "maintenance_ratio": 2.6}).json()
+        assert m["liability"] == 40000 and m["maintenance_ratio"] == 2.6 and m["cash"] == 4000 and m["source"] == "manual"
+        # a ledger snapshot the same day does not overwrite what was typed in
+        c.post("/api/import", files={"file": ("snap.json", json.dumps(snap).encode(), "application/json")})
+        assert c.get("/api/positions").json()["margin"]["liability"] == 40000
+        assert c.post("/api/margin/snapshot", json={"liability": 40000, "maintenance_ratio": 0.9}).status_code == 400

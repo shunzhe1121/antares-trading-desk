@@ -112,23 +112,28 @@ class LedgerState:
     round_trips: list[RoundTrip]
     fills: list[Fill]  # every buy and sell, in order
     campaigns: list[Campaign] = field(default_factory=list)  # in order of opening
+    # average cost of each holding at the start of the days asked for with replay(starts=...)
+    day_start: dict[date, dict[str, float]] = field(default_factory=dict)
 
     @property
     def buys(self) -> list[Fill]:
         return [f for f in self.fills if f.side == "BUY"]
 
 
-def replay(events: list[dict], until: date | None = None) -> LedgerState:
+def replay(events: list[dict], until: date | None = None, starts: set[date] | None = None) -> LedgerState:
     holdings: dict[str, Holding] = {}
     realized: list[tuple[date, str, float]] = []
     trips: list[RoundTrip] = []
     fills: list[Fill] = []
     campaigns: list[Campaign] = []
     current: dict[str, int] = {}  # code -> index of its open round in campaigns
+    day_start: dict[date, dict[str, float]] = {}
 
     for e in events:
         if until and e["trade_date"] > until:
             break
+        if starts and e["trade_date"] in starts and e["trade_date"] not in day_start:
+            day_start[e["trade_date"]] = {k: h.avg_cost for k, h in holdings.items() if h.qty > 1e-9}
         kind = e["kind"]
         if kind not in ("BUY", "SELL"):
             continue
@@ -190,7 +195,7 @@ def replay(events: list[dict], until: date | None = None) -> LedgerState:
                 fact.cleared = True
 
     open_holdings = {k: v for k, v in holdings.items() if v.qty > 1e-9}
-    return LedgerState(open_holdings, realized, trips, fills, campaigns)
+    return LedgerState(open_holdings, realized, trips, fills, campaigns, day_start)
 
 
 def daily_flows(events: list[dict]) -> dict[date, dict[str, float]]:

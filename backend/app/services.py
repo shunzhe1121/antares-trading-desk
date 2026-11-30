@@ -8,13 +8,15 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import event as sa_event, func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
 from .engine import leaks, mood, review
 from .engine.ledger import Fill, LedgerState, daily_pnl, day_pnl_by_code, replay
 from .engine.benchmark import versus_benchmark
+from .engine.margin import interest_paid, roll_forward
+from .engine.margin import ratios as margin_ratios
 from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
 from .market.provider import get_provider
 from .models import Account, AccountSnapshot, BoardDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
@@ -164,6 +166,8 @@ def save_snapshot(s: Session, user: User, meta: dict) -> None:
     if not snap:
         snap = AccountSnapshot(user_id=user.id, as_of=meta["as_of"])
         s.add(snap)
+    elif snap.source == "manual" and meta.get("source") != "manual":
+        return  # a figure typed in from the broker is not overwritten by a sync the same day
     snap.total_asset = meta.get("total_asset", 0.0)
     snap.total_liability = meta.get("total_liability", 0.0)
     snap.cash = meta.get("cash", 0.0)
@@ -270,13 +274,62 @@ def repair_trades(s: Session, user: User) -> int:
     return fixed
 
 
+_EVENT_COLS = ("trade_date", "trade_time", "kind", "code", "name", "qty", "price", "amount", "fees", "cash_delta")
+
+
 def load_events(s: Session, user: User) -> list[dict]:
-    rows = s.scalars(select(Trade).where(Trade.user_id == user.id).order_by(Trade.trade_date, Trade.trade_time, Trade.id)).all()
-    return [
-        {"trade_date": t.trade_date, "trade_time": t.trade_time, "kind": t.kind, "code": t.code, "name": t.name, "qty": t.qty,
-         "price": t.price, "amount": t.amount, "fees": t.fees, "cash_delta": t.cash_delta}
-        for t in rows
-    ]
+    """Every record of the user, oldest first. The list is shared between requests (see `ledger`):
+    read it, never change it."""
+    return ledger(s, user)[0]
+
+
+def ledger(s: Session, user: User) -> tuple[list[dict], LedgerState]:
+    """The user's records and their replay, kept in memory until a Trade row is written. Reading and
+    replaying years of fills on every page request is what made pages slow; trades only change through
+    this app, so a write is the only thing that can make this stale (see _trades_changed)."""
+    key = (id(s.get_bind()), user.id)
+    hit = _LEDGER.get(key)
+    if hit and hit[0] == _LEDGER_GEN[0] and not s.info.get("trades_touched"):
+        return hit[1], hit[2]
+    gen = _LEDGER_GEN[0]
+    cols = [getattr(Trade, c) for c in _EVENT_COLS]
+    rows = s.execute(select(*cols).where(Trade.user_id == user.id).order_by(Trade.trade_date, Trade.trade_time, Trade.id)).all()
+    events = [dict(zip(_EVENT_COLS, r)) for r in rows]
+    state = replay(events)
+    if not s.info.get("trades_touched"):  # a session with unsaved changes sees data no one else does yet
+        _LEDGER[key] = (gen, events, state)
+    return events, state
+
+
+_LEDGER: dict[tuple[int, int], tuple[int, list[dict], LedgerState]] = {}
+_LEDGER_GEN = [0]
+
+
+def _trades_changed(session: Session) -> None:
+    _LEDGER_GEN[0] += 1
+    _LEDGER.clear()
+
+
+@sa_event.listens_for(Session, "after_flush")
+def _note_trade_writes(session: Session, _ctx) -> None:
+    if any(isinstance(o, Trade) for o in (*session.new, *session.dirty, *session.deleted)):
+        session.info["trades_touched"] = True
+        _trades_changed(session)
+
+
+@sa_event.listens_for(Session, "do_orm_execute")
+def _note_bulk_writes(state) -> None:
+    if (state.is_delete or state.is_update) and Trade.__table__ in {m.local_table for m in state.all_mappers}:
+        state.session.info["trades_touched"] = True
+        _trades_changed(state.session)
+
+
+@sa_event.listens_for(Session, "after_commit")
+@sa_event.listens_for(Session, "after_rollback")
+def _settle_trade_writes(session: Session) -> None:
+    # Another request may have cached the old rows while this one was writing: drop it once more now.
+    if session.info.pop("trades_touched", False):
+        _trades_changed(session)
 
 
 # ---------------------------------------------------------------- prices
@@ -364,11 +417,10 @@ def _period_start(period: str, today: date) -> date:
 
 
 def build_context(s: Session, user: User, lookback_days: int = 400, live: bool = True, fetch: bool = False) -> dict:
-    events = load_events(s, user)
+    events, state = ledger(s, user)
     today = today_cn()
     start = today - timedelta(days=lookback_days)
     days = [d for d in trading_days(s, start - timedelta(days=10), today) if d <= today]
-    state = replay(events)
     codes = {c for e in events if e["kind"] in ("BUY", "SELL") and e["trade_date"] >= start - timedelta(days=10) for c in [e["code"]]}
     codes |= set(state.holdings)
     codes.add(get_settings().benchmark_code)
@@ -406,7 +458,7 @@ def positions_payload(ctx: dict, s: Session, user: User) -> dict:
             "day_pnl": round(by_code[code], 2) if code in by_code else None,
             "hold_days": (ctx["today"] - h.first_open).days if h.first_open else None,
         })
-    margin = margin_payload(s, user, total_mv)
+    margin = margin_payload(ctx, s, user, total_mv)
     net = margin["net_asset"] or total_mv
     # The current round, earlier rounds and the latest open plan card, for the presented holding card.
     from .models import Plan
@@ -438,24 +490,38 @@ def positions_payload(ctx: dict, s: Session, user: User) -> dict:
             "today_pnl": round(today_row["pnl"], 2) if today_row and today_row["pnl"] is not None else None}
 
 
-def margin_payload(s: Session, user: User, total_mv: float | None = None) -> dict:
-    snap = s.scalar(select(AccountSnapshot).where(AccountSnapshot.user_id == user.id).order_by(AccountSnapshot.as_of.desc()))
+def _margin_anchor(s: Session, user: User) -> AccountSnapshot | None:
+    """The figures the debt and cash are rolled forward from. Numbers typed in from the broker win over
+    synced ones: the investment ledger's account totals can lag its trades by days."""
+    q = select(AccountSnapshot).where(AccountSnapshot.user_id == user.id)
+    newest = AccountSnapshot.as_of.desc(), AccountSnapshot.id.desc()
+    return s.scalar(q.where(AccountSnapshot.source == "manual").order_by(*newest)) or s.scalar(q.order_by(*newest))
+
+
+def margin_payload(ctx: dict, s: Session, user: User, total_mv: float) -> dict:
+    """Debt, cash and the ratios now: the last anchor rolled forward with the trades since
+    (engine/margin.roll_forward), valued with today's prices."""
+    snap = _margin_anchor(s, user)
+    paid = interest_paid(ctx["events"])
     if not snap:
-        return {"as_of": None, "liability": 0.0, "total_asset": total_mv or 0.0, "net_asset": total_mv or 0.0, "leverage": 1.0, "maintenance_ratio": None}
-    liability = snap.total_liability
-    total = snap.total_asset
-    if total_mv is not None:
-        total = total_mv + snap.cash  # re-mark with current prices, keep last known cash and debt
-    net = total - liability
-    return {
-        "as_of": snap.as_of.isoformat(),
-        "liability": round(liability, 2),
-        "cash": round(snap.cash, 2),
-        "total_asset": round(total, 2),
-        "net_asset": round(net, 2),
-        "leverage": round(total / net, 3) if net > 0 else None,
-        "maintenance_ratio": round(total / liability, 3) if liability > 0 else None,
-    }
+        return {"as_of": None, "source": None, "rolled_days": 0, "interest_paid": paid, **margin_ratios(total_mv, 0.0, 0.0)}
+    cash, debt = roll_forward(snap.cash, snap.total_liability, ctx["events"], snap.as_of, ctx["today"])
+    rolled = len({e["trade_date"] for e in ctx["events"] if snap.as_of < e["trade_date"] <= ctx["today"]})
+    return {"as_of": snap.as_of.isoformat(), "source": snap.source, "rolled_days": rolled, "interest_paid": paid,
+            **margin_ratios(total_mv, cash, debt)}
+
+
+def save_broker_margin(s: Session, user: User, liability: float, ratio: float) -> dict:
+    """Anchor on the two figures every broker app shows: debt, and the maintenance ratio
+    (= (cash + holdings) / debt). Cash is what is left of the total after today's holdings."""
+    if liability < 0 or (liability > 0 and ratio <= 1.0):
+        raise ValueError("维持担保比例应大于 100%")
+    ctx = build_context(s, user, lookback_days=10)
+    total_mv = positions_payload(ctx, s, user)["total_mv"]
+    total = ratio * liability if liability > 0 else total_mv
+    save_snapshot(s, user, {"as_of": ctx["today"], "total_asset": total, "total_liability": liability,
+                            "cash": max(0.0, total - total_mv), "source": "manual"})
+    return positions_payload(build_context(s, user, lookback_days=10), s, user)["margin"]
 
 
 def versus_payload(ctx: dict, period: str = "week") -> dict:
@@ -587,7 +653,7 @@ def weekly_violations(ctx: dict, since: date) -> dict:
 def market_status(s: Session, user: User) -> dict:
     """Which quote sites are answering, and how far back each current holding has daily closes."""
     provider = get_provider()
-    state = replay(load_events(s, user))
+    state = ledger(s, user)[1]
     held = sorted(c for c in state.holdings if not c.startswith("N:"))
     latest = dict(s.execute(select(PriceBar.code, func.max(PriceBar.bar_date)).where(PriceBar.code.in_(held)).group_by(PriceBar.code)).all()) if held else {}
     names = {c: h.name or c for c, h in state.holdings.items()}
@@ -649,7 +715,7 @@ def _saved_at(p, *keys: str) -> str | None:
 def market_boards(s: Session, user: User) -> dict:
     """Sector boards today, and the board each current holding belongs to."""
     p = get_provider()
-    held = {c: h.name or c for c, h in replay(load_events(s, user)).holdings.items() if not c.startswith("N:")}
+    held = {c: h.name or c for c, h in ledger(s, user)[1].holdings.items() if not c.startswith("N:")}
     l2 = p.boards("l2")
     rank = {b["name"]: i + 1 for i, b in enumerate(sorted(l2, key=lambda b: b["pct"], reverse=True))}
     by_name = {b["name"]: b for b in l2}
@@ -879,6 +945,7 @@ def archive_payload(ctx: dict, s: Session, user: User) -> dict:
             "realized": round(sum(r["pnl"] for r in closed), 2),
             "avg_hold_days": round(sum(r["hold_days"] for r in closed) / len(closed), 1) if closed else None,
             "since": state.campaigns[0].opened.isoformat() if state.campaigns else None,
+            "interest_paid": interest_paid(ctx["events"]),  # margin interest, from broker statements
         },
         "rounds": rounds,
         "stocks": sorted(stocks.values(), key=lambda x: x["last"], reverse=True),
@@ -896,10 +963,11 @@ def archive_stock(s: Session, user: User, code: str) -> dict:
     start = events[0]["trade_date"] - timedelta(days=30)
     end = today if any(c.closed is None for c in state.campaigns) else min(today, max(c.closed for c in state.campaigns) + timedelta(days=90))
     closes = _closes_between(s, code, start, end)
-    steps = []
-    for i, e in enumerate(events):
-        h = replay(events[: i + 1]).holdings.get(code)
-        steps.append({"date": e["trade_date"].isoformat(), "avg_cost": round(h.avg_cost, 4) if h else None})
+    # the average cost after each fill is the cost the next fill saw before it (None once cleared)
+    after = [(f.avg_cost_before if f.held_qty_before > 1e-9 else None) for f in state.fills[1:]]
+    last = state.holdings.get(code)
+    after.append(last.avg_cost if last else None)
+    steps = [{"date": e["trade_date"].isoformat(), "avg_cost": round(a, 4) if a is not None else None} for e, a in zip(events, after)]
     return {
         "code": code,
         "name": events[-1]["name"] or code,
@@ -1031,7 +1099,7 @@ def review_get(s: Session, user: User, day: date) -> dict | None:
 
 # ---------------------------------------------------------------- user settings
 
-SETTING_DEFAULTS = {"margin_call": 1.3}
+SETTING_DEFAULTS = {"margin_call": 1.3, "margin_rate": 0.0}  # margin_rate: yearly, 0 = not set
 # Settings that are the same number as a push rule: one value, editable on the settings page or the alerts page.
 LINKED_RULES = {"daily_loss_pct": ("DAILY_DRAWDOWN_MAX", 0.02), "margin_warn": ("MAINT_RATIO_MIN", 1.5)}
 # How gains and losses are coloured: "cn" = red up / green down (A-share), "intl" = green up / red down.
@@ -1096,6 +1164,8 @@ def update_settings(s: Session, user: User, patch: dict) -> dict:
     for key in ("margin_warn", "margin_call"):
         if patch.get(key) is not None and not 1.0 < float(patch[key]) < 5.0:
             raise ValueError(f"{key} 应在 100% 到 500% 之间")
+    if patch.get("margin_rate") is not None and not 0.0 <= float(patch["margin_rate"]) <= 0.2:
+        raise ValueError("融资年利率应在 0% 到 20% 之间")
     for key in SETTING_DEFAULTS:
         if patch.get(key) is None:
             continue

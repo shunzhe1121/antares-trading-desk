@@ -213,6 +213,7 @@ function ArchiveDesk() {
             <Readout label={t("已结清的盈亏")} value={wan(S.realized)} tone={S.realized} sub={S.since ? t("{n} 轮，自 {d}", { n: S.rounds, d: dot(S.since) }) : t("{n} 轮", { n: S.rounds })} />
             <Readout label={t("胜率（按轮）")} value={plainPct(S.win_rate)} />
             <Readout label={t("平均持有")} value={S.avg_hold_days === null ? "—" : t("{n} 天", { n: Math.round(S.avg_hold_days) })} />
+            {S.interest_paid > 0 && <Readout label={t("融资利息")} value={wan(-S.interest_paid)} tone={-S.interest_paid} />}
           </>
         )}
       </PageHead>

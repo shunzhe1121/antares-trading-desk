@@ -446,3 +446,38 @@ def test_day_pnl_by_stock_adds_up_to_the_day_including_stocks_sold_out():
     parts = day_pnl_by_code(events, d0, d1, close)
     assert parts == {"600519": 2000.0, "601318": 1000.0, "600036": 1000.0}
     assert abs(sum(parts.values()) - daily_pnl(events, [d0, d1], close)[-1]["pnl"]) < 1e-6
+
+
+def test_disposition_counts_the_same_as_replaying_each_sell_day():
+    import random
+    from datetime import timedelta
+
+    from app.engine.ledger import replay
+
+    r = random.Random(3)
+    codes = ["600519", "000858", "601318", "000651"]
+    start = date(2026, 1, 5)
+    events = []
+    for i in range(80):
+        d = start + timedelta(days=i)
+        for _ in range(r.randint(0, 3)):
+            code = r.choice(codes)
+            kind = r.choice(["BUY", "BUY", "SELL"])
+            px = round(r.uniform(10, 20), 2)
+            events.append({"trade_date": d, "kind": kind, "code": code, "name": code, "qty": 100, "price": px,
+                           "amount": 100 * px, "fees": 5.0, "cash_delta": 0.0})
+    close = lambda code, day: 15.0  # noqa: E731
+
+    # the plain definition: holdings as of the day before each sell day
+    rg = rl = pg = pl = 0
+    for day in sorted({e["trade_date"] for e in events if e["kind"] == "SELL"}):
+        before = replay(events, until=day - timedelta(days=1)).holdings
+        sold = {e["code"]: e for e in events if e["trade_date"] == day and e["kind"] == "SELL"}
+        for code, h in before.items():
+            gain = (sold[code]["price"] if code in sold else close(code, day)) >= h.avg_cost
+            if code in sold:
+                rg, rl = rg + gain, rl + (not gain)
+            else:
+                pg, pl = pg + gain, pl + (not gain)
+    de = leaks.disposition_effect(events, close)
+    assert de["sample"] == {"realized_gains": rg, "realized_losses": rl, "paper_gains": pg, "paper_losses": pl}

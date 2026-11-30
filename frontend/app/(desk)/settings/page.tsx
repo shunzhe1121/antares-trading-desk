@@ -55,15 +55,22 @@ function Aperture({ onFiles }: { onFiles: (f: FileList | null) => void }) {
 function LimitsPlate() {
   const { data, mutate } = useApi<Limits>("/api/settings");
   const margin = useApi<{ margin: Margin; total_mv: number }>("/api/positions").data;
-  const [form, setForm] = useState({ loss: "", warn: "", call: "" });
+  const [form, setForm] = useState({ loss: "", warn: "", call: "", rate: "" });
   useEffect(() => {
-    if (data) setForm({ loss: (data.daily_loss_pct * 100).toString(), warn: Math.round(data.margin_warn * 100).toString(), call: Math.round(data.margin_call * 100).toString() });
+    if (data)
+      setForm({
+        loss: (data.daily_loss_pct * 100).toString(),
+        warn: Math.round(data.margin_warn * 100).toString(),
+        call: Math.round(data.margin_call * 100).toString(),
+        rate: data.margin_rate ? (+(data.margin_rate * 100).toFixed(3)).toString() : "",
+      });
   }, [data]);
   const net = margin?.margin.net_asset ?? 0;
   const lossYuan = (net * (Number(form.loss) || 0)) / 100;
   const warnDrop = dropToRatio(margin?.margin, margin?.total_mv ?? 0, (Number(form.warn) || DEFAULT_LIMITS.margin_warn * 100) / 100);
+  const rateDay = ((margin?.margin.liability ?? 0) * (Number(form.rate) || 0)) / 100 / 360;
   const callDrop = dropToRatio(margin?.margin, margin?.total_mv ?? 0, (Number(form.call) || DEFAULT_LIMITS.margin_call * 100) / 100);
-  const field = (key: "loss" | "warn" | "call", unit: string) => (
+  const field = (key: "loss" | "warn" | "call" | "rate", unit: string) => (
     <span className="relative block max-w-[280px]">
       <input className={inputClass} inputMode="decimal" value={form[key]} onChange={(e) => setForm({ ...form, [key]: e.target.value })} />
       <span className="pointer-events-none absolute bottom-2.5 right-0 text-[14px] text-ink-3">{unit}</span>
@@ -78,13 +85,21 @@ function LimitsPlate() {
       <Row title={t("两融警戒线")} note={warnDrop !== null ? t("持仓再跌 {p}% 会碰到", { p: (warnDrop * 100).toFixed(1) }) : undefined}>
         {field("warn", "%")}
       </Row>
+      <Row title={t("两融平仓线")} note={callDrop !== null ? t("持仓再跌 {p}% 会碰到", { p: (callDrop * 100).toFixed(1) }) : undefined}>
+        {field("call", "%")}
+      </Row>
       <Row
-        title={t("两融平仓线")}
-        note={callDrop !== null ? t("持仓再跌 {p}% 会碰到", { p: (callDrop * 100).toFixed(1) }) : undefined}
+        title={t("融资年利率")}
+        note={rateDay ? t("按现在的负债每天约 {v} 元", { v: yuan(rateDay) }) : undefined}
         action={
           <ActionButton
             onAction={async () => {
-              await send("/api/settings", "PUT", { daily_loss_pct: Number(form.loss) / 100, margin_warn: Number(form.warn) / 100, margin_call: Number(form.call) / 100 });
+              await send("/api/settings", "PUT", {
+                daily_loss_pct: Number(form.loss) / 100,
+                margin_warn: Number(form.warn) / 100,
+                margin_call: Number(form.call) / 100,
+                margin_rate: (Number(form.rate) || 0) / 100,
+              });
               await mutate();
             }}
           >
@@ -92,7 +107,7 @@ function LimitsPlate() {
           </ActionButton>
         }
       >
-        {field("call", "%")}
+        {field("rate", "%")}
       </Row>
     </Plate>
   );

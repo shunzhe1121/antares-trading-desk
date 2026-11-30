@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from datetime import date, timedelta
+from datetime import date
 from statistics import mean, median
 
 from .ledger import Campaign, LedgerState
@@ -66,14 +66,18 @@ def disposition_effect(events: list[dict], close: "callable[[str, date], float |
     """Odean's PGR / PLR, counted on every day with at least one sell."""
     from .ledger import replay
 
-    sell_days = sorted({e["trade_date"] for e in events if e["kind"] == "SELL"})
+    sold: dict[date, dict[str, dict]] = defaultdict(dict)
+    for e in events:
+        if e["kind"] == "SELL":
+            sold[e["trade_date"]][e["code"] or f"N:{e['name']}"] = e
+    # one replay, noting each holding's cost at the start of every sell day (not one replay per day)
+    starts = replay(events, starts=set(sold)).day_start
     rg = pl = rl = pg = 0
-    for day in sell_days:
-        before = replay(events, until=day - timedelta(days=1)).holdings
-        sold_today = {(e["code"] or f"N:{e['name']}"): e for e in events if e["trade_date"] == day and e["kind"] == "SELL"}
-        for code, h in before.items():
+    for day in sorted(sold):
+        sold_today = sold[day]
+        for code, avg_cost in starts.get(day, {}).items():
             if code in sold_today:
-                if sold_today[code]["price"] >= h.avg_cost:
+                if sold_today[code]["price"] >= avg_cost:
                     rg += 1
                 else:
                     rl += 1
@@ -81,7 +85,7 @@ def disposition_effect(events: list[dict], close: "callable[[str, date], float |
                 p = close(code, day)
                 if p is None:
                     continue
-                if p >= h.avg_cost:
+                if p >= avg_cost:
                     pg += 1
                 else:
                     pl += 1

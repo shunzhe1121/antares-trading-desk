@@ -27,7 +27,7 @@
 - 同花顺投资账本直连（`app/tzzb.py`）：OAuth 动态注册（回跳地址按打开网页的地址注册，换地址会重新注册）、PKCE、刷新令牌；令牌和客户端密钥用 `vault` 加密存在 `user_settings` 的 `tzzb.` 下，接口不回原文。同步读 promptAccountSelection / queryStockPosition / queryMoneyHistory（翻完所有页），拼成 `docs/bridge.md` 的 JSON 交给 `parse_bridge_snapshot`，所以和桥接、交割单的成交互相去重。投资账本对同一天的写法会变：当天是逐笔成交、没有费用，结算后变成一笔委托一行（成交均价、带费用）；交割单永远逐笔。所以逐行对不上，买卖按「日期 × 方向 × 股票」对账（`services._by_precedence`）：交割单的记录优先，投资账本的同组记录跳过或被替换；投资账本同步时带上 `window`，把它自己在这些天里的旧记录整批换掉。`repair_trades` 启动时清掉以前存下的这种重复。频率是用户设置：收盘后（在 `jobs.after_close` 写复盘之前同步）/ 午间和收盘后 / 不自动。首次同步拉 60 天，之后每次 7 天。
 - 交割单里没有代码的股票（`N:名称`）：导入时先按名称表自动补（股票加场内 ETF / LOF，`AkshareProvider.code_by_name`；写法不同的名字用 `importers/common.match_names` 归一后只认唯一的完全一致）。补不上的由 `services.missing_codes` 带上最接近的候选，交给 `components/desk/MissingCodes` 的弹窗让用户点选或填写（`services.assign_code`）。弹窗只有这一个：导入后、持仓页点「缺代码」时打开，后台导入出现新名字时打开一次；设置页不再列这些名字。「清空交易数据」（`services.clear_trading_data`）删成交、快照、复盘、提醒和信号记录，保留规则、计划卡和设置。
 - 开放给别人用之前必须先做账号登录和 HTTPS：现在没有登录，能打开网页的人就能改设置。
-- 前端：电脑网页优先，手机以后挑关键卡片。一页只放一个大特效（首页心宿二：`components/desk/AntaresStar.tsx`，大小=净资产、亮度和星风=今日盈亏（只有星风里带盈亏色）、尘盘倾斜=杠杆、外圈亮弧=剩余亏损额度，点一下有耀斑；市场页涨跌光谱、持仓页转盘和抽卡、复盘页金色盈亏长河、档案页星轨表盘、设置页导入光圈），其他保持克制。
+- 前端：电脑网页优先，手机以后挑关键卡片。一页只放一个大特效（首页心宿二日全食：`components/desk/AntaresStar.tsx` 画日冕，黑盘和盘中的今日盈亏数字是 `StarStage` 的 DOM（放在辉光之上，黑盘才是纯黑）；日冕的亮度和伸展=今日涨跌幅、边缘日珥=盈亏色（只有这里带盈亏色）、冕流横向拉长=杠杆、外圈亮弧=剩余亏损额度；出现时日冕从暗处亮起、数字同时数上去，点一下日冕爆发、数字弹一下。着色器的 uniforms 必须先建好 `THREE.ShaderMaterial` 再用 `material={}` 传进去，写成 JSX 的 `uniforms={}` 会被复制，逐帧更新传不到着色器；市场页涨跌光谱、持仓页转盘和抽卡、复盘页金色盈亏长河、档案页星轨表盘、设置页导入光圈），其他保持克制。
 - 章节转场（`.chapter`，下一部分随滚动放大到填满窗口）每页最多一个，只给真正换了话题的那一段；目前只有复盘页的「交易习惯」。列表和表格不加入场动画；能动的只有带信息的东西（表盘指针第一次看到时扫到读数，`.sweep`），并且都尊重"减弱动态效果"。
 - 导航只在 `components/desk/pages.ts` 定义一次，侧栏和手机底栏都读它；加页面只改这一处。
 - 中英文：界面文字一律写成 `t("中文")`（`lib/i18n.ts`），中文原文就是词条键，带数字用 `{n}` 占位；放在模块常量里的文字用 `msg()` 标记、渲染时再 `t()`；英文在 `lib/en.ts`。金额单位走 `lib/format` 的 `wan` / `yi`（中文万、亿，英文 K、M、T），不要手写"万"。股票、行业名和后端写的文字（收盘复盘、提醒、周报）不翻译。后端回来的固定值（规则名、成交标签、行情源名）在前端按 key 映射成词条，见提醒页 `RULE_NAME`。
@@ -40,6 +40,8 @@
   - 金 `#F0C46C` 只表示时间，只用在复盘页的盈亏长河。
   - 词元在 `app/globals.css`（`--ink`、`--line`、`--up`、`--down`、`--gold`）和 `lib/lab.ts` 的 `C`。共用部件在 `components/ui.tsx`（Page、PageHead、Plate、Readout、Switch、ActionButton）。
   - 字体 Mona Sans（数字、拉丁，数字用 `.readout` 加宽）+ Noto Sans SC（中文），本地打包。
+- 两融（`engine/margin.py`、`services.margin_payload`）：投资账本和交割单的买卖分不清融资买入还是担保品买入，账户快照也常比成交晚几天，所以负债和现金从一个「锚点」往后推：锚点优先用用户在持仓页填的券商两个数（融资负债、维持担保比例，`POST /api/margin/snapshot`，现金 = 负债 × 比例 − 当时市值），没有才用同步来的快照；同一天的同步快照不覆盖手填的。之后每天净买入记作新增融资、净卖出留作现金，直接还款减负债，现金不够的部分记成借款。维持担保比例 =（现金 + 市值）/ 负债，杠杆 = 总资产 / 净资产。融资年利率是设置项（`margin_rate`，按 360 天算日息）；已付利息是导入记录里 INTEREST 的支出合计，档案页和持仓页都显示。
+- 页面请求用的成交和重放结果缓存在内存里（`services.ledger`）：任何写 `Trade` 的 flush、批量删改、提交或回滚都会作废它（`_trades_changed`）。所以改成交只能走 SQLAlchemy 会话，不要用原生 SQL 绕过去。大响应（档案、交易习惯、盈亏长河）用 `routes.plain` 直接返回 JSON，跳过 FastAPI 逐值转换。按天回看持仓不要每天重放一遍（`replay(starts=...)` 一次给出每个指定日开盘前的成本）。
 - 用户自己的上限（日亏损额度、两融警戒/平仓线）只从 `/api/settings` 取。日亏损上限就是推送规则 DAILY_DRAWDOWN_MAX，两融警戒线就是 MAINT_RATIO_MIN：值只存在规则上（`services.LINKED_RULES`），设置页和提醒页改的是同一个数。
 - 胜率、盈亏比、期望一律按轮算（第一笔买入到清仓那笔卖出算一轮，`engine/ledger.Campaign`），复盘页和档案用同一个口径。
 

@@ -11,7 +11,6 @@ import { DEFAULT_LIMITS, type Limits, pctText, signedYuan, type StockFocus, wanT
 import { ActionButton, Empty, ErrorNote, Field, Page, Plate, Readout, inputClass } from "@/components/ui";
 import { send, useApi, type Margin, type Position } from "@/lib/api";
 import { t } from "@/lib/i18n";
-import { todayCn } from "@/lib/format";
 
 const FocusChart = dynamic(() => import("@/components/desk/FocusChart"), { ssr: false });
 
@@ -113,32 +112,28 @@ function FocusDetail({ p }: { p: Position }) {
   );
 }
 
-function SnapshotForm({ onSaved }: { onSaved: () => Promise<unknown> }) {
+/** The two figures every broker app shows; debt and cash are rolled forward from them until typed in again. */
+function BrokerFigures({ onSaved }: { onSaved: () => Promise<unknown> }) {
   const [open, setOpen] = useState(false);
-  const [snap, setSnap] = useState({ total_asset: "", total_liability: "", cash: "" });
+  const [form, setForm] = useState({ liability: "", ratio: "" });
   return (
     <div className="mt-8">
       <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex items-center gap-2 text-[13px] text-ink-2 hover:text-ink">
         <ChevronDown className={`size-4 transition-transform ${open ? "rotate-180" : ""}`} />
-        {t("手动更新资产快照")}
+        {t("按券商的数校准")}
       </button>
       {open && (
-        <div className="mt-5 grid gap-6 sm:grid-cols-[repeat(3,minmax(0,1fr))_auto] sm:items-end">
-          <Field label={t("总资产")}><input className={inputClass} inputMode="decimal" value={snap.total_asset} onChange={(e) => setSnap({ ...snap, total_asset: e.target.value })} /></Field>
-          <Field label={t("融资负债")}><input className={inputClass} inputMode="decimal" value={snap.total_liability} onChange={(e) => setSnap({ ...snap, total_liability: e.target.value })} /></Field>
-          <Field label={t("现金")}><input className={inputClass} inputMode="decimal" value={snap.cash} onChange={(e) => setSnap({ ...snap, cash: e.target.value })} /></Field>
+        <div className="mt-5 grid gap-6 sm:grid-cols-[repeat(2,minmax(0,1fr))_auto] sm:items-end">
+          <Field label={t("融资负债")}><input className={inputClass} inputMode="decimal" value={form.liability} onChange={(e) => setForm({ ...form, liability: e.target.value })} /></Field>
+          <Field label={t("维持担保比例 %")}><input className={inputClass} inputMode="decimal" value={form.ratio} onChange={(e) => setForm({ ...form, ratio: e.target.value })} /></Field>
           <ActionButton
             onAction={async () => {
-              await send("/api/margin/snapshot", "POST", {
-                as_of: todayCn(),
-                total_asset: Number(snap.total_asset),
-                total_liability: Number(snap.total_liability),
-                cash: Number(snap.cash || 0),
-              });
+              await send("/api/margin/snapshot", "POST", { liability: Number(form.liability), maintenance_ratio: Number(form.ratio) / 100 });
               await onSaved();
+              setOpen(false);
             }}
           >
-            {t("保存快照")}
+            {t("校准")}
           </ActionButton>
         </div>
       )}
@@ -155,6 +150,7 @@ export default function Positions() {
     if (!focus && positions.length) setFocus(positions[0].code);
   }, [focus, positions]);
   const m = data?.margin;
+  const rate = limits.margin_rate ?? 0;
   const total = data?.total_mv ?? 0;
   // the day's total, as on the home page: it includes stocks sold out today (listed under the holdings)
   const dayPnl = data?.today_pnl ?? positions.reduce((s, p) => s + (p.day_pnl ?? 0), 0);
@@ -208,17 +204,27 @@ export default function Positions() {
             ) : null}
           </Plate>
 
-          <Plate label={t("两融")} help={t("负债和现金取自最近一次快照（{d}），市值按最新价。", { d: m?.as_of ?? t("无") })} side>
+          <Plate
+            label={t("两融")}
+            help={
+              m?.source === "manual"
+                ? t("按 {d} 填的券商数，之后的成交推算：当天净买入算融资，净卖出留作现金。", { d: m.as_of ?? "" })
+                : t("负债取自投资账本的账户快照（{d}），它常比成交晚几天，按券商的数校准一次更准。", { d: m?.as_of ?? t("无") })
+            }
+            side
+          >
             <div className="grid grid-cols-2 gap-x-8 gap-y-7 md:grid-cols-4">
               <Readout label={t("净资产")} value={wanText(m?.net_asset ?? 0)} size={28} />
-              <Readout label={t("融资负债")} value={wanText(m?.liability ?? 0)} size={28} />
+              <Readout label={t("融资负债")} value={wanText(m?.liability ?? 0)} size={28} sub={m?.rolled_days ? t("之后推算了 {n} 天的成交", { n: m.rolled_days }) : undefined} />
               <Readout label={t("杠杆")} value={m?.leverage ? `${m.leverage.toFixed(2)}×` : "—"} size={28} />
-              <Readout label={t("维持担保比例")} value={m?.maintenance_ratio ? `${Math.round(m.maintenance_ratio * 100)}%` : "—"} size={28} />
+              <Readout label={t("维持担保比例")} value={m?.maintenance_ratio ? `${(m.maintenance_ratio * 100).toFixed(1)}%` : "—"} size={28} />
+              {rate > 0 && m?.liability ? <Readout label={t("每天利息")} value={yuan((m.liability * rate) / 360)} size={28} sub={t("年利率 {r}%", { r: +(rate * 100).toFixed(2) })} /> : null}
+              {m?.interest_paid ? <Readout label={t("已付利息")} value={wanText(m.interest_paid)} size={28} /> : null}
             </div>
             <div className="mt-8 max-w-[560px]">
               <MarginRuler margin={m} mv={total} limits={limits} />
             </div>
-            <SnapshotForm onSaved={mutate} />
+            <BrokerFigures onSaved={mutate} />
           </Plate>
         </div>
       </Page>

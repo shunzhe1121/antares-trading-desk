@@ -1,22 +1,32 @@
 "use client";
 
-/* Antares (心宿二), the desk's emblem, as a living star. What it shows is still the account:
-   - size: net assets (log scale), so it grows slowly with the account;
-   - surface activity and brightness: how big today's move is;
-   - the stellar wind: a share of its particles carries today's P&L colour, more of them the bigger the day;
-   - the dust disc: tilted by leverage, flat when there is none;
-   - the thin ring facing you: today's loss budget, the lit arc is what is left.
-   Drag to turn it, click it for a flare. Everything stands still with "reduce motion". */
-import { Billboard, Line, OrbitControls } from "@react-three/drei";
+/* Antares (心宿二), the desk's emblem, seen in total eclipse: a black disc with today's P&L set in it
+   (the disc and the number are DOM, drawn by StarStage above the bloom, so the disc stays truly black), and the corona around it carrying the account:
+   - how far and how bright the corona reaches: the size of today's move;
+   - the prominences on the rim: today's P&L colour, more and taller the bigger the day;
+   - the streamers stretched along one axis: leverage, round when there is none;
+   - the thin ring further out: today's loss budget, the lit arc is what is left.
+   It lights up from dark when it appears; a click (StarStage passes `flare`) sends a burst through the
+   corona with a diamond-ring flash on the rim. Everything stands still with "reduce motion". */
+import { Line } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "@/lib/i18n";
 
-export type StarInput = { pnlPct: number; net: number; leverage: number; budgetLeft: number; money: string };
+export type StarInput = { pnlPct: number; leverage: number; budgetLeft: number; money: string };
 
-/* ---------------------------------------------------------------- shared GLSL */
+/** Disc radius as a share of the canvas height; StarStage sizes the number to fit it. */
+export const DISC_SHARE = 0.25;
+
+const CAM_Z = 7.6;
+const FOV = 38;
+// world radius that comes out at DISC_SHARE of the height from CAM_Z
+const R = DISC_SHARE * 2 * CAM_Z * Math.tan(((FOV / 2) * Math.PI) / 180);
+const SHEET = 4.6; // the corona sheet reaches this many radii from the centre
+
+/* ---------------------------------------------------------------- GLSL */
 
 // 3D simplex noise (Ashima Arts / Stefan Gustavson, MIT)
 const NOISE = /* glsl */ `
@@ -46,141 +56,82 @@ float snoise(vec3 v){
 float fbm(vec3 p){float a=0.5,s=0.0;for(int i=0;i<5;i++){s+=a*snoise(p);p=p*2.03+vec3(1.7,9.2,4.1);a*=0.5;}return s;}
 `;
 
-/* ---------------------------------------------------------------- photosphere */
-
-const SURFACE_VS = /* glsl */ `
-uniform float uTime; uniform float uEnergy;
-varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vViewW;
-${NOISE}
-void main(){
-  vLocal = normalize(position);
-  // the surface breathes: low, slow swells, stronger on an active day
-  float swell = snoise(vLocal*1.6 + vec3(0.0, uTime*0.05, 0.0)) * (0.012 + 0.02*uEnergy);
-  vec3 p = position * (1.0 + swell);
-  vec4 w = modelMatrix * vec4(p, 1.0);
-  vNormalW = normalize(mat3(modelMatrix) * normal);
-  vViewW = normalize(cameraPosition - w.xyz);
-  gl_Position = projectionMatrix * viewMatrix * w;
-}`;
-
-const SURFACE_FS = /* glsl */ `
-uniform float uTime; uniform float uEnergy; uniform float uFlare;
-varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vViewW;
-${NOISE}
-void main(){
-  vec3 p = vLocal;
-  float t = uTime * (0.035 + 0.04*uEnergy);
-  // large convection currents, warped so they swirl instead of drifting
-  vec3 q = p*1.7 + vec3(0.0, t, t*0.6);
-  float warp = fbm(q*1.2);
-  float conv = fbm(q + warp*1.6);
-  // granulation: bright cell centres, dark lanes between them
-  float lanes = abs(snoise(p*16.0 + vec3(t*3.0, -t*2.0, t)));
-  float gran = smoothstep(0.02, 0.32, lanes);
-  // a few slow dark spots
-  float spots = smoothstep(0.55, 0.72, fbm(p*2.4 + vec3(4.0, t*0.25, 1.0)));
-  float heat = clamp(0.5 + 0.55*conv, 0.0, 1.0) * mix(0.7, 1.0, gran) * (1.0 - 0.6*spots);
-  vec3 ember = vec3(0.62, 0.52, 0.44);
-  vec3 white = vec3(1.0, 0.985, 0.96);
-  vec3 col = mix(ember, white, heat);
-  // limb darkening, warmer and dimmer at the edge like a real star
-  float mu = clamp(dot(vNormalW, vViewW), 0.0, 1.0);
-  col *= mix(vec3(0.62, 0.5, 0.42), vec3(1.0), pow(mu, 0.6)) * pow(mu, 0.32);
-  // kept below white so the granulation reads; only hot cells and flares reach the bloom
-  col *= (0.85 + 0.35*uEnergy + 1.2*uFlare) * mix(0.75, 1.3, pow(mu, 1.4));
-  gl_FragColor = vec4(col, 1.0);
-}`;
-
-/* ---------------------------------------------------------------- corona (a camera-facing sheet) */
+const SHEET_VS = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
 
 const CORONA_FS = /* glsl */ `
-uniform float uTime; uniform float uEnergy; uniform float uFlare; uniform float uR;
+uniform float uTime; uniform float uEnergy; uniform float uFlare; uniform float uLev; uniform float uBead; uniform float uBeadAngle;
+uniform vec3 uMoney;
 varying vec2 vUv;
 ${NOISE}
 void main(){
-  vec2 c = (vUv - 0.5) * 2.0;         // -1..1 across the sheet
-  float r = length(c) * 4.0;           // in star radii: the sheet is 8 radii wide
-  if (r < 0.98) discard;
+  vec2 c = (vUv - 0.5) * 2.0 * ${SHEET.toFixed(1)};   // in disc radii
+  float r = length(c);
+  if (r < 0.985) discard;                              // the disc itself is drawn on top
+  float t = uTime * 0.03;
   float a = atan(c.y, c.x);
-  float t = uTime * 0.05;
-  // streamers: angular noise stretched outwards
-  float rays = fbm(vec3(cos(a)*2.2, sin(a)*2.2, r*0.55 - t*2.0));
-  float fine = snoise(vec3(cos(a)*9.0, sin(a)*9.0, r*1.4 - t*5.0));
-  float fall = exp(-(r - 1.0) * (2.6 - 0.9*uEnergy - 0.8*uFlare));
-  float glow = fall * (0.55 + 0.55*rays + 0.18*fine) + exp(-(r - 1.0)*9.0)*0.9;
-  glow *= 0.75 + 0.6*uEnergy + 1.3*uFlare;
-  vec3 col = mix(vec3(1.0, 0.93, 0.86), vec3(1.0), clamp(fall*1.3, 0.0, 1.0));
-  gl_FragColor = vec4(col * glow, glow);
+  vec2 dir = vec2(cos(a), sin(a));
+  // streamers stretch along the horizontal axis with leverage (as at solar minimum)
+  float axis = mix(1.0, 0.15 + 1.9 * pow(abs(dir.x), 2.0), uLev);
+  float reach = (0.35 + 1.25 * uEnergy + 1.1 * uFlare) * axis;
+  float h = r - 1.0;
+  // long streamers: angular noise, slowly evolving, finer filaments on top
+  float streams = fbm(vec3(dir * 2.4, t * 1.5 + h * 0.18));
+  float fine = snoise(vec3(dir * 13.0, h * 0.9 - t * 4.0));
+  float plumes = 0.3 + 1.15 * smoothstep(-0.3, 0.5, streams) + 0.25 * fine;
+  float outer = exp(-h / max(0.08, 0.5 * reach)) * plumes;
+  // the bright inner corona hugging the rim
+  float inner = exp(-h * 11.0) * (0.9 + 0.5 * streams);
+  float glow = (inner * 1.25 + outer * 0.9) * (0.1 + 0.5 * uEnergy + 0.9 * uFlare);
+  vec3 silver = mix(vec3(1.0, 0.975, 0.94), vec3(0.82, 0.87, 0.98), clamp(h / 2.6, 0.0, 1.0));
+  vec3 col = silver * glow;
+  // the chromosphere: a thin rim in today's colour
+  float rim = exp(-h * 70.0) * (0.35 + 0.9 * uEnergy + uFlare);
+  col += mix(vec3(1.0), uMoney, 0.75) * rim * 1.6;
+  // prominences: loops and tongues of today's colour standing on the rim
+  float pick = snoise(vec3(dir * 4.2, t * 0.35));
+  float tall = (0.03 + 0.14 * uEnergy) * (0.4 + 0.6 * snoise(vec3(dir * 17.0, 3.0 + t)));
+  float prom = smoothstep(0.3 - 0.25 * uEnergy, 0.65, pick) * exp(-h / max(0.006, tall)) * smoothstep(0.0, 0.004, h);
+  float wisps = 0.6 + 0.4 * snoise(vec3(dir * 40.0, h * 30.0 - t * 6.0));
+  col += uMoney * prom * wisps * (2.2 + 2.0 * uFlare);
+  // the diamond ring: one bead of sunlight breaking past the rim, on a click
+  vec2 bead = c - vec2(cos(uBeadAngle), sin(uBeadAngle)) * 1.025;
+  float bd = dot(bead, bead);
+  col += vec3(1.0, 0.99, 0.97) * uBead * (exp(-bd * 1600.0) * 7.0 + exp(-bd * 60.0) * 0.9);
+  gl_FragColor = vec4(col, 1.0);  // added as is (additive blending); an alpha would square the faint outer corona away
 }`;
 
-const SHEET_VS = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
-
-/* ---------------------------------------------------------------- particles */
-
-const WIND_VS = /* glsl */ `
-uniform float uTime; uniform float uR; uniform float uEnergy; uniform float uFlare; uniform float uPx;
-attribute vec3 aDir; attribute float aSpeed; attribute float aPhase; attribute float aTone;
-varying float vAlpha; varying float vTone;
+// coronal dust: points that leave the rim along the streamers and fade
+const DUST_VS = /* glsl */ `
+uniform float uTime; uniform float uEnergy; uniform float uFlare; uniform float uLev; uniform float uPx;
+attribute float aAngle; attribute float aSpeed; attribute float aPhase; attribute float aSize;
+varying float vAlpha;
 void main(){
-  float life = fract(aPhase + uTime * aSpeed * (0.6 + 0.8*uEnergy + 2.0*uFlare));
-  float d = uR * (1.02 + life * 3.2);
-  // bend with the star's spin, more the further out
-  float twist = life * 0.9;
-  vec3 dir = aDir;
-  float c = cos(twist), s = sin(twist);
-  dir = vec3(dir.x*c - dir.z*s, dir.y, dir.x*s + dir.z*c);
-  vec4 mv = modelViewMatrix * vec4(dir * d, 1.0);
+  float life = fract(aPhase + uTime * aSpeed * (0.5 + 0.9 * uEnergy + 2.5 * uFlare));
+  vec2 dir = vec2(cos(aAngle), sin(aAngle));
+  float axis = mix(1.0, 0.15 + 1.9 * pow(abs(dir.x), 2.0), uLev);
+  float d = ${R.toFixed(4)} * (1.02 + life * (0.6 + 1.4 * uEnergy) * axis);
+  vec4 mv = modelViewMatrix * vec4(dir * d, 0.0, 1.0);
   gl_Position = projectionMatrix * mv;
-  vAlpha = smoothstep(0.0, 0.08, life) * (1.0 - life) * (0.55 + 0.45*uEnergy);
-  vTone = aTone;
-  gl_PointSize = uPx * (1.0 + aTone*0.6) * (1.6 - life) / -mv.z;
-}`;
-
-const DOT_FS = /* glsl */ `
-uniform vec3 uMoney; varying float vAlpha; varying float vTone;
-void main(){
-  vec2 c = gl_PointCoord - 0.5; float d = dot(c,c);
-  if (d > 0.25) discard;
-  float soft = exp(-d * 14.0);
-  vec3 col = mix(vec3(1.0, 0.98, 0.95), uMoney * 1.6, vTone);
-  gl_FragColor = vec4(col * soft, soft * vAlpha);
-}`;
-
-const DISC_VS = /* glsl */ `
-uniform float uTime; uniform float uPx;
-attribute float aRadius; attribute float aAngle; attribute float aLift; attribute float aBright;
-varying float vAlpha; varying float vTone;
-void main(){
-  float w = 0.55 / pow(aRadius, 1.5);              // Kepler: inner dust runs faster
-  float a = aAngle + uTime * w;
-  vec3 p = vec3(cos(a)*aRadius, aLift, sin(a)*aRadius);
-  vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  gl_Position = projectionMatrix * mv;
-  vAlpha = aBright; vTone = 0.0;
-  gl_PointSize = uPx * (0.6 + aBright) / -mv.z;
-}`;
-
-const LOOP_VS = /* glsl */ `
-uniform float uTime; uniform float uPx; uniform float uFlare;
-attribute vec3 aA; attribute vec3 aC; attribute vec3 aB; attribute float aPhase; attribute float aSpeed;
-varying float vAlpha; varying float vTone;
-void main(){
-  float k = fract(aPhase + uTime * aSpeed * (1.0 + 3.0*uFlare));
-  vec3 p = mix(mix(aA, aC, k), mix(aC, aB, k), k);  // along a magnetic loop
-  vec4 mv = modelViewMatrix * vec4(p, 1.0);
-  gl_Position = projectionMatrix * mv;
-  vAlpha = sin(k * 3.14159) * 0.9; vTone = 0.0;
-  gl_PointSize = uPx * 1.3 / -mv.z;
+  vAlpha = smoothstep(0.0, 0.1, life) * (1.0 - life) * (0.12 + 0.45 * uEnergy + uFlare);
+  gl_PointSize = uPx * aSize;
 }`;
 
 const SKY_VS = /* glsl */ `
-uniform float uTime; uniform float uPx; attribute float aSeed; varying float vAlpha; varying float vTone;
+uniform float uTime; uniform float uPx; attribute float aSeed; varying float vAlpha;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  vAlpha = 0.25 + 0.6 * (0.5 + 0.5*sin(uTime*(0.6 + aSeed*1.7) + aSeed*40.0)) * aSeed;
-  vTone = 0.0;
-  gl_PointSize = uPx * (0.35 + aSeed*0.9) / -mv.z;
+  vAlpha = 0.2 + 0.5 * (0.5 + 0.5 * sin(uTime * (0.6 + aSeed * 1.7) + aSeed * 40.0)) * aSeed;
+  gl_PointSize = uPx * (0.4 + aSeed * 0.8);
+}`;
+
+const DOT_FS = /* glsl */ `
+varying float vAlpha;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
+  if (d > 0.25) discard;
+  float soft = exp(-d * 14.0);
+  gl_FragColor = vec4(vec3(1.0, 0.985, 0.96) * soft, soft * vAlpha);
 }`;
 
 /* ---------------------------------------------------------------- the scene */
@@ -190,153 +141,91 @@ const rand = (seed: number) => () => {
   return (seed - 1) / 2147483646;
 };
 
-function randomDir(r: () => number) {
-  const u = r() * 2 - 1;
-  const th = r() * Math.PI * 2;
-  const s = Math.sqrt(1 - u * u);
-  return new THREE.Vector3(s * Math.cos(th), u, s * Math.sin(th));
-}
-
 function useReducedMotion() {
   const [r, setR] = useState(false);
   useEffect(() => setR(window.matchMedia("(prefers-reduced-motion: reduce)").matches), []);
   return r;
 }
 
-function Scene({ input, reduced, small }: { input: StarInput; reduced: boolean; small: boolean }) {
-  const R = Math.min(1.3, Math.max(0.75, 0.95 + 0.17 * Math.log10(Math.max(input.net, 1e4) / 3e5)));
-  const energy = Math.min(1, Math.abs(input.pnlPct) / 0.06); // a 6% day is as wild as it gets
-  const tilt = Math.min(0.75, Math.max(0, (input.leverage - 1) * 0.7)); // radians; flat at no leverage
+const ease = (x: number) => 1 - Math.pow(1 - Math.min(1, Math.max(0, x)), 3);
+
+function Scene({ input, flare: flareKey, reduced, small }: { input: StarInput; flare: number; reduced: boolean; small: boolean }) {
+  const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6); // a 6% day is as wide as it gets; small days still differ
+  const lev = Math.min(1, Math.max(0, input.leverage - 1)); // round at 1×, fully stretched at 2×
   const { size } = useThree();
-  const px = size.height * 0.028; // point size scale: about 3 px for a dot at the star's distance
+  const px = Math.max(1.5, size.height * 0.006);
 
   const u = useMemo(
     () => ({
       uTime: { value: 0 },
-      uEnergy: { value: energy },
+      uEnergy: { value: 0 },
       uFlare: { value: 0 },
-      uR: { value: R },
+      uLev: { value: lev },
+      uBead: { value: 0 },
+      uBeadAngle: { value: 0.7 },
       uPx: { value: px },
       uMoney: { value: new THREE.Color(input.money) },
     }),
-    // one set shared by every material; values are updated below
+    // one set shared by every material; values are updated below and each frame
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   useEffect(() => {
-    u.uEnergy.value = energy;
-    u.uR.value = R;
+    u.uLev.value = lev;
     u.uPx.value = px;
     u.uMoney.value.set(input.money);
-  }, [u, energy, R, px, input.money]);
+  }, [u, lev, px, input.money]);
 
-  // stellar wind: the bigger the day, the more of it carries the day's colour
-  const wind = useMemo(() => {
-    const n = small ? 900 : 2200;
-    const r = rand(7);
-    const dir = new Float32Array(n * 3);
+  // Materials are built here around the one uniforms object: given as a JSX prop, `uniforms` is copied
+  // into each material, and the per-frame updates below would never reach the shaders.
+  const mats = useMemo(() => {
+    const additive = { transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending };
+    return {
+      corona: new THREE.ShaderMaterial({ uniforms: u, vertexShader: SHEET_VS, fragmentShader: CORONA_FS, ...additive }),
+      dust: new THREE.ShaderMaterial({ uniforms: u, vertexShader: DUST_VS, fragmentShader: DOT_FS, ...additive }),
+      sky: new THREE.ShaderMaterial({ uniforms: u, vertexShader: SKY_VS, fragmentShader: DOT_FS, ...additive }),
+    };
+  }, [u]);
+  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+
+  const flare = useRef(0);
+  const born = useRef<number | null>(null);
+  useEffect(() => {
+    if (!flareKey || reduced) return;
+    flare.current = 1;
+    u.uBeadAngle.value = Math.random() * Math.PI * 2;
+  }, [flareKey, reduced, u]);
+
+  const dust = useMemo(() => {
+    const n = small ? 220 : 480;
+    const r = rand(17);
+    const ang = new Float32Array(n);
     const speed = new Float32Array(n);
     const phase = new Float32Array(n);
-    const tone = new Float32Array(n);
+    const sz = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      const d = randomDir(r);
-      dir.set([d.x, d.y, d.z], i * 3);
-      speed[i] = 0.05 + r() * 0.09;
+      ang[i] = r() * Math.PI * 2;
+      speed[i] = 0.03 + r() * 0.07;
       phase[i] = r();
-      tone[i] = r();
+      sz[i] = r() < 0.04 ? 1.8 : 0.5 + r() * 0.6;
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-    g.setAttribute("aDir", new THREE.BufferAttribute(dir, 3));
+    g.setAttribute("aAngle", new THREE.BufferAttribute(ang, 1));
     g.setAttribute("aSpeed", new THREE.BufferAttribute(speed, 1));
     g.setAttribute("aPhase", new THREE.BufferAttribute(phase, 1));
-    g.setAttribute("aTone", new THREE.BufferAttribute(tone, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
+    g.setAttribute("aSize", new THREE.BufferAttribute(sz, 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 20);
     return g;
   }, [small]);
-  useEffect(() => {
-    // tone is 1 for the share that carries the P&L colour, 0 for the rest
-    const share = Math.min(0.65, 0.08 + energy * 0.6);
-    const a = wind.getAttribute("aTone") as THREE.BufferAttribute;
-    const seeds = rand(11);
-    for (let i = 0; i < a.count; i++) a.setX(i, seeds() < share ? 1 : 0);
-    a.needsUpdate = true;
-  }, [wind, energy]);
-
-  // dust disc in two bands with a gap, Keplerian
-  const disc = useMemo(() => {
-    const n = small ? 2200 : 5200;
-    const r = rand(23);
-    const rad = new Float32Array(n);
-    const ang = new Float32Array(n);
-    const lift = new Float32Array(n);
-    const bright = new Float32Array(n);
-    for (let i = 0; i < n; i++) {
-      const band = r() < 0.62 ? [1.75, 2.45] : [2.75, 3.6];
-      rad[i] = R * (band[0] + Math.pow(r(), 0.8) * (band[1] - band[0]));
-      ang[i] = r() * Math.PI * 2;
-      lift[i] = (r() - 0.5) * 0.06 * rad[i];
-      bright[i] = r() < 0.04 ? 0.9 + r() * 0.6 : 0.12 + r() * 0.35;
-    }
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-    g.setAttribute("aRadius", new THREE.BufferAttribute(rad, 1));
-    g.setAttribute("aAngle", new THREE.BufferAttribute(ang, 1));
-    g.setAttribute("aLift", new THREE.BufferAttribute(lift, 1));
-    g.setAttribute("aBright", new THREE.BufferAttribute(bright, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
-    return g;
-  }, [small, R]);
-
-  // magnetic loops on the surface, with plasma running along them
-  const loops = useMemo(() => {
-    const r = rand(41);
-    const arcs: { a: THREE.Vector3; c: THREE.Vector3; b: THREE.Vector3 }[] = [];
-    for (let i = 0; i < 7; i++) {
-      const foot = randomDir(r);
-      const side = randomDir(r).cross(foot).normalize();
-      const span = 0.28 + r() * 0.3;
-      const a = foot.clone().applyAxisAngle(side, -span / 2).multiplyScalar(R * 0.99);
-      const b = foot.clone().applyAxisAngle(side, span / 2).multiplyScalar(R * 0.99);
-      const c = foot.clone().multiplyScalar(R * (1.35 + r() * 0.45));
-      arcs.push({ a, c, b });
-    }
-    const per = small ? 70 : 140;
-    const n = arcs.length * per;
-    const A = new Float32Array(n * 3);
-    const Cc = new Float32Array(n * 3);
-    const B = new Float32Array(n * 3);
-    const ph = new Float32Array(n);
-    const sp = new Float32Array(n);
-    arcs.forEach((arc, j) => {
-      for (let k = 0; k < per; k++) {
-        const i = j * per + k;
-        A.set(arc.a.toArray(), i * 3);
-        Cc.set(arc.c.toArray(), i * 3);
-        B.set(arc.b.toArray(), i * 3);
-        ph[i] = r();
-        sp[i] = (0.08 + r() * 0.12) * (r() < 0.5 ? 1 : -1);
-      }
-    });
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-    g.setAttribute("aA", new THREE.BufferAttribute(A, 3));
-    g.setAttribute("aC", new THREE.BufferAttribute(Cc, 3));
-    g.setAttribute("aB", new THREE.BufferAttribute(B, 3));
-    g.setAttribute("aPhase", new THREE.BufferAttribute(ph, 1));
-    g.setAttribute("aSpeed", new THREE.BufferAttribute(sp, 1));
-    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
-    return { g, arcs };
-  }, [small, R]);
 
   const sky = useMemo(() => {
-    const n = small ? 700 : 1600;
+    const n = small ? 260 : 600;
     const r = rand(5);
     const pos = new Float32Array(n * 3);
     const seed = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      const d = randomDir(r).multiplyScalar(30 + r() * 25);
-      pos.set([d.x, d.y, d.z], i * 3);
+      pos.set([(r() - 0.5) * 22, (r() - 0.5) * 12, -6 - r() * 4], i * 3);
       seed[i] = r();
     }
     const g = new THREE.BufferGeometry();
@@ -345,108 +234,55 @@ function Scene({ input, reduced, small }: { input: StarInput; reduced: boolean; 
     return g;
   }, [small]);
 
-  const star = useRef<THREE.Group>(null);
-  const companion = useRef<THREE.Group>(null);
-  const shock = useRef<THREE.Mesh>(null);
-  const hover = useRef(0);
-  const flare = useRef(0);
-  const shockAge = useRef(9);
+  const companion = useRef<THREE.Mesh>(null);
 
   useFrame((state, dt) => {
     const time = reduced ? 30 : state.clock.elapsedTime;
+    if (born.current === null) born.current = time;
+    // the corona lights up from dark when the stage opens, as the number counts up
+    const rise = reduced ? 1 : ease((time - born.current) / 2.2);
     u.uTime.value = time;
-    flare.current = Math.max(0, flare.current - dt * 0.45);
-    const target = hover.current * 0.35 + flare.current;
-    u.uFlare.value += (target - u.uFlare.value) * Math.min(1, dt * 4);
-    if (!reduced && star.current) star.current.rotation.y += dt * 0.05;
+    u.uEnergy.value = energy * rise;
+    flare.current = Math.max(0, flare.current - dt * 0.55);
+    u.uFlare.value += (flare.current - u.uFlare.value) * Math.min(1, dt * 6);
+    u.uBead.value = Math.pow(flare.current, 3);
     if (companion.current) {
-      const a = time * 0.11;
-      companion.current.position.set(Math.cos(a) * R * 4.6, Math.sin(a * 0.9) * R * 0.9, Math.sin(a) * R * 4.6);
-    }
-    if (shock.current) {
-      shockAge.current += dt;
-      const k = shockAge.current;
-      shock.current.visible = k < 2.2;
-      const s = R * (1.05 + k * 2.6);
-      shock.current.scale.set(s, s, s);
-      (shock.current.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.55 * (1 - k / 2.2));
+      const a = time * 0.05 + 2.2;
+      companion.current.position.set(Math.cos(a) * R * 3.4, Math.sin(a) * R * 1.1, -0.5);
     }
   });
 
-  const additive = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending } as const;
   const budget = useMemo(() => {
-    const pts = (from: number, to: number) => Array.from({ length: 129 }, (_, i) => {
-      const a = Math.PI / 2 - (from + (to - from) * (i / 128)) * Math.PI * 2;
-      return new THREE.Vector3(Math.cos(a) * R * 1.62, Math.sin(a) * R * 1.62, 0);
-    });
+    const ringR = R * 1.9;
+    const pts = (from: number, to: number) =>
+      Array.from({ length: 161 }, (_, i) => {
+        const a = Math.PI / 2 - (from + (to - from) * (i / 160)) * Math.PI * 2;
+        return new THREE.Vector3(Math.cos(a) * ringR, Math.sin(a) * ringR, 0.01);
+      });
     return { all: pts(0, 1), left: input.budgetLeft > 0.002 ? pts(1 - input.budgetLeft, 1) : null };
-  }, [R, input.budgetLeft]);
+  }, [input.budgetLeft]);
 
   return (
     <>
-      <points geometry={sky}>
-        <shaderMaterial uniforms={u} vertexShader={SKY_VS} fragmentShader={DOT_FS} {...additive} />
-      </points>
+      <points geometry={sky} material={mats.sky} renderOrder={0} />
+      <mesh ref={companion} renderOrder={1}>
+        <sphereGeometry args={[R * 0.03, 24, 24]} />
+        <meshBasicMaterial color={[1.4, 1.4, 1.5]} toneMapped={false} />
+      </mesh>
 
-      <group position={[0, 0.25, 0]}>
-        {/* the loss budget, always facing you */}
-        <Billboard>
-          <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.12} />
-          {budget.left && <Line points={budget.left} color="#ffffff" lineWidth={2} transparent opacity={0.9} />}
-        </Billboard>
+      <mesh material={mats.corona} renderOrder={2}>
+        <planeGeometry args={[2 * SHEET * R, 2 * SHEET * R]} />
+      </mesh>
+      <points geometry={dust} material={mats.dust} renderOrder={3} />
 
-        <group rotation={[tilt, 0, tilt * 0.35]}>
-          <points geometry={disc}>
-            <shaderMaterial uniforms={u} vertexShader={DISC_VS} fragmentShader={DOT_FS} {...additive} />
-          </points>
-        </group>
+      <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.08} renderOrder={4} />
+      {budget.left && <Line points={budget.left} color="#F2F2EE" lineWidth={1} transparent opacity={0.42} renderOrder={4} />}
 
-        <Billboard>
-          <mesh renderOrder={2}>
-            <planeGeometry args={[8 * R, 8 * R]} />
-            <shaderMaterial uniforms={u} vertexShader={SHEET_VS} fragmentShader={CORONA_FS} {...additive} />
-          </mesh>
-          <mesh ref={shock} visible={false}>
-            <ringGeometry args={[0.97, 1.0, 128]} />
-            <meshBasicMaterial color="#ffffff" transparent depthWrite={false} blending={THREE.AdditiveBlending} />
-          </mesh>
-        </Billboard>
-
-        <group ref={star}>
-          <mesh
-            onPointerOver={() => (hover.current = 1)}
-            onPointerOut={() => (hover.current = 0)}
-            onClick={() => {
-              if (reduced) return;
-              flare.current = 1;
-              shockAge.current = 0;
-            }}
-          >
-            <sphereGeometry args={[R, 128, 128]} />
-            <shaderMaterial uniforms={u} vertexShader={SURFACE_VS} fragmentShader={SURFACE_FS} />
-          </mesh>
-          <points geometry={loops.g}>
-            <shaderMaterial uniforms={u} vertexShader={LOOP_VS} fragmentShader={DOT_FS} {...additive} />
-          </points>
-        </group>
-
-        <points geometry={wind}>
-          <shaderMaterial uniforms={u} vertexShader={WIND_VS} fragmentShader={DOT_FS} {...additive} />
-        </points>
-
-        {/* Antares B, the small hot companion */}
-        <group ref={companion}>
-          <mesh>
-            <sphereGeometry args={[R * 0.055, 32, 32]} />
-            <meshBasicMaterial color={[1.6, 1.6, 1.7]} toneMapped={false} />
-          </mesh>
-        </group>
-      </group>
     </>
   );
 }
 
-export default function AntaresStar({ input, label }: { input: StarInput; label?: string }) {
+export default function AntaresStar({ input, flare = 0, label }: { input: StarInput; flare?: number; label?: string }) {
   const reduced = useReducedMotion();
   const box = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(true);
@@ -461,16 +297,15 @@ export default function AntaresStar({ input, label }: { input: StarInput; label?
     <div ref={box} className="absolute inset-0">
       <Canvas
         frameloop={visible ? "always" : "never"}
-        camera={{ position: [0, 0.9, 7.6], fov: 38, near: 0.1, far: 200 }}
+        camera={{ position: [0, 0, CAM_Z], fov: FOV, near: 0.1, far: 100 }}
         dpr={[1, 2]}
         gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
-        aria-label={label ?? t("心宿二：大小是净资产，亮度和星风是今天的盈亏，尘盘倾斜是杠杆，外圈亮着的弧是今天还剩的亏损额度。可拖动，点一下有耀斑。")}
+        aria-label={label ?? t("心宿二日全食：黑盘中间是今日盈亏，日冕的亮度和伸展是今天的波动，边缘的日珥是盈亏颜色，冕流拉长是杠杆，外圈亮着的弧是今天还剩的亏损额度。点一下有耀斑。")}
       >
-        <Scene input={input} reduced={reduced} small={small} />
-        <OrbitControls enablePan={false} enableZoom={false} autoRotate={!reduced} autoRotateSpeed={0.35} enableDamping dampingFactor={0.06} minPolarAngle={Math.PI * 0.28} maxPolarAngle={Math.PI * 0.68} />
+        <Scene input={input} flare={flare} reduced={reduced} small={small} />
         <EffectComposer multisampling={0}>
-          <Bloom mipmapBlur intensity={1.05} luminanceThreshold={0.28} luminanceSmoothing={0.35} radius={0.78} />
-          <Vignette eskil={false} offset={0.25} darkness={0.75} />
+          <Bloom mipmapBlur intensity={0.9} luminanceThreshold={0.32} luminanceSmoothing={0.4} radius={0.72} />
+          <Vignette eskil={false} offset={0.28} darkness={0.7} />
         </EffectComposer>
       </Canvas>
     </div>
