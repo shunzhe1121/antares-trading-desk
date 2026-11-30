@@ -339,7 +339,8 @@ class GuardedProvider:
         return self._call("pool_history", lambda: self.inner.limit_pool(kind, day), [], timeout=15, slow=True)
 
     def boards(self, level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
-        return self._swr(f"boards:{level}:{top}:{ascending}", 45, lambda: self.inner.boards(level, top, ascending), [])
+        # every 3 minutes, like jobs.refresh_market: asking more often is what gets an address cut off
+        return self._swr(f"boards:{level}:{top}:{ascending}", 180, lambda: self.inner.boards(level, top, ascending), [])
 
     def board_history(self, code: str, days: int) -> list[tuple[date, float]]:
         return self._call("board_history", lambda: self.inner.board_history(code, days), [], timeout=15, slow=True)

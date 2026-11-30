@@ -116,24 +116,30 @@ export function HeatField({ boards }: { boards: MarketBoards }) {
     for (const h of boards.holdings) if (h.industry) m.set(h.industry, [...(m.get(h.industry) ?? []), h.name]);
     return m;
   }, [boards]);
-  const list = [...(level === "l2" ? boards.l2 : boards.l1)].sort((a, b) => b.pct - a.pct);
+  const only = boards.l1.length === 0; // the Sina stand-in has one industry list, no first level
+  const shown = only ? "l2" : level;
+  const list = [...(shown === "l2" ? boards.l2 : boards.l1)].sort((a, b) => b.pct - a.pct);
   const full = Math.max(0.02, ...list.map((b) => Math.abs(b.pct))) * 0.8;
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <Segmented
-          value={level}
-          onChange={setLevel}
-          options={[
-            { value: "l2", label: t("二级行业 {n}", { n: boards.l2.length }) },
-            { value: "l1", label: t("一级行业 {n}", { n: boards.l1.length }) },
-          ]}
-        />
+        {only ? (
+          <span className="text-[12px] text-ink-3">{t("{source}行业 {n}", { source: boards.source ? t(boards.source) : "", n: boards.l2.length })}</span>
+        ) : (
+          <Segmented
+            value={level}
+            onChange={setLevel}
+            options={[
+              { value: "l2", label: t("二级行业 {n}", { n: boards.l2.length }) },
+              { value: "l1", label: t("一级行业 {n}", { n: boards.l1.length }) },
+            ]}
+          />
+        )}
 
       </div>
       <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-[3px]">
         {list.map((b) => {
-          const mine = level === "l2" ? heldBoards.get(b.name) : undefined;
+          const mine = shown === "l2" ? heldBoards.get(b.name) : undefined;
           return (
             <div
               key={b.code}

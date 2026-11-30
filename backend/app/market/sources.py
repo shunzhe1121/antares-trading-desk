@@ -39,10 +39,36 @@ def _num(v) -> float | None:
     return f if math.isfinite(f) and f > 0 else None
 
 
-def _get(url: str, **params) -> httpx.Response:
-    r = httpx.get(url, params=params or None, headers=HEADERS, timeout=TIMEOUT, follow_redirects=True)
+def _get(url: str, *, headers: dict | None = None, timeout: httpx.Timeout = TIMEOUT, **params) -> httpx.Response:
+    r = httpx.get(url, params=params or None, headers=headers or HEADERS, timeout=timeout, follow_redirects=True)
     r.raise_for_status()
     return r
+
+
+# Eastmoney serves the same quote API from many numbered hosts and cuts off one host at a time when it sees
+# too many requests from an address. Rotate on a refused connection and stay on whichever host answered.
+EM_HOSTS = ["push2.eastmoney.com", "82.push2.eastmoney.com", "17.push2.eastmoney.com", "7.push2.eastmoney.com", "40.push2.eastmoney.com"]
+EM_DELAYED = "push2delay.eastmoney.com"  # same data 15 minutes late; fine for sector boards, not for prices
+EM_HEADERS = {**HEADERS, "Referer": "https://quote.eastmoney.com/"}
+EM_TIMEOUT = httpx.Timeout(4.0, connect=2.0)  # several hosts must fit in one call's budget
+_em_host = 0
+
+
+def _em(path: str, delayed_ok: bool = False, **params) -> httpx.Response:
+    global _em_host
+    hosts = EM_HOSTS + ([EM_DELAYED] if delayed_ok else [])
+    last: Exception | None = None
+    for i in range(len(hosts)):
+        k = (_em_host + i) % len(hosts)
+        try:
+            r = _get(f"https://{hosts[k]}{path}", headers=EM_HEADERS, timeout=EM_TIMEOUT, **params)
+        except httpx.HTTPError as exc:  # refused, cut off, timed out, or an error status
+            last = exc
+            continue
+        if k < len(EM_HOSTS):
+            _em_host = k
+        return r
+    raise last or RuntimeError("no Eastmoney host answered")
 
 
 # ------------------------------------------------------------------ daily closes
@@ -119,7 +145,7 @@ def eastmoney_quotes(codes: list[str]) -> dict[str, dict]:
     if not codes:
         return {}
     secids = ",".join(f"{1 if market_of(c) == 'sh' else 0}.{c}" for c in codes)
-    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f18", secids=secids)
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f18", secids=secids)
     out = {}
     for row in ((r.json().get("data") or {}).get("diff") or []):
         if q := _quote(row.get("f2"), row.get("f18"), row.get("f14")):
@@ -183,7 +209,7 @@ def _pct(v) -> float | None:
 
 def em_indices() -> dict:
     wanted = {c: m for c, m, _ in INDICES} | {c: m for c, m in BREADTH}
-    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f3,f6,f104,f105,f106", secids=",".join(f"{m}.{c}" for c, m in wanted.items()))
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f3,f6,f104,f105,f106", secids=",".join(f"{m}.{c}" for c, m in wanted.items()))
     rows = {str(x.get("f12")): x for x in ((r.json().get("data") or {}).get("diff") or [])}
     indices = []
     for code, _, name in INDICES:
@@ -267,7 +293,7 @@ def em_boards(level: str, top: int | None = None, ascending: bool = False) -> li
     out: list[dict] = []
     page = 1
     while True:
-        r = _get("https://push2.eastmoney.com/api/qt/clist/get", pn=page, pz=100, po=0 if ascending else 1, np=1, fltt=2, invt=2, fid="f3", fs=BOARD_FS[level], fields=fields)
+        r = _em("/api/qt/clist/get", delayed_ok=True, pn=page, pz=100, po=0 if ascending else 1, np=1, fltt=2, invt=2, fid="f3", fs=BOARD_FS[level], fields=fields)
         data = r.json().get("data") or {}
         rows = data.get("diff") or []
         for x in rows:
@@ -283,6 +309,7 @@ def em_boards(level: str, top: int | None = None, ascending: bool = False) -> li
                 "down": _int(x.get("f105")),
                 "leader": x.get("f128") if x.get("f128") not in (None, "-") else None,
                 "leader_pct": _pct(x.get("f136")),
+                "source": "东方财富",
             })
         total = _int(data.get("total")) or 0
         if top is not None:  # one page holds plenty of ends, even with untraded boards skipped
@@ -290,6 +317,37 @@ def em_boards(level: str, top: int | None = None, ascending: bool = False) -> li
         if not rows or page * 100 >= total or page >= 6:
             return out
         page += 1
+
+
+SINA_BOARDS = {"l2": ("https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php", {}),
+               "concept": ("https://money.finance.sina.com.cn/q/view/newFLJK.php", {"param": "class"})}
+
+
+def sina_boards(level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
+    """Sina's own industry boards (about 50) and concept boards, one request each. Its industries are not the
+    Shenwan-style tree Eastmoney uses, so this stands in only for l2 and concepts, never for l1 (whose daily
+    changes are saved for the rotation chart and must stay one classification)."""
+    if level not in SINA_BOARDS:
+        return []
+    url, params = SINA_BOARDS[level]
+    r = _get(url, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, **params)
+    r.encoding = "gbk"
+    return parse_sina_boards(r.text, top, ascending)
+
+
+def parse_sina_boards(text: str, top: int | None = None, ascending: bool = False) -> list[dict]:
+    """`var x = {"label":"label,name,count,avg price,change,pct%,volume,amount,leader code,leader pct%,price,change,leader name", ...}`"""
+    import json
+
+    out = []
+    for row in json.loads(text[text.find("{"):text.rfind("}") + 1]).values():
+        f = str(row).split(",")
+        if len(f) < 13 or (pct := _pct(f[5])) is None:
+            continue
+        out.append({"code": f[0], "name": f[1], "pct": pct, "inflow": None, "up": None, "down": None,
+                    "leader": f[12] or None, "leader_pct": _pct(f[9]), "source": "新浪"})
+    out.sort(key=lambda b: b["pct"], reverse=not ascending)
+    return out[:top] if top is not None else out
 
 
 def em_board_history(code: str, days: int) -> list[tuple[date, float]]:
@@ -308,7 +366,7 @@ def em_industries(codes: list[str]) -> dict[str, str]:
     if not codes:
         return {}
     secids = ",".join(f"{1 if market_of(c) == 'sh' else 0}.{c}" for c in codes)
-    r = _get("https://push2.eastmoney.com/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f100", secids=secids)
+    r = _em("/api/qt/ulist.np/get", delayed_ok=True, fltt=2, invt=2, fields="f12,f100", secids=secids)
     return {str(x.get("f12")): x["f100"] for x in ((r.json().get("data") or {}).get("diff") or []) if x.get("f100") not in (None, "", "-")}
 
 
@@ -373,11 +431,11 @@ def index_chain() -> Chain:
 
 
 def market_chains() -> dict[str, Chain]:
-    """One chain per market-wide question; each has a single public source today."""
+    """One chain per market-wide question. Boards fall back to Sina (l2 and concepts only); the rest have a single public source."""
     return {
         "distribution": Chain([Source("东方财富", em_distribution)], cooldown=120.0),
         "pool": Chain([Source("东方财富", em_limit_pool)], cooldown=120.0),
-        "boards": Chain([Source("东方财富", em_boards)], cooldown=120.0),
+        "boards": Chain([Source("东方财富", em_boards), Source("新浪", sina_boards)], cooldown=120.0),
         "board_history": Chain([Source("东方财富", em_board_history)]),
         "industries": Chain([Source("东方财富", em_industries)]),
     }

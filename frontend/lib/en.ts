@@ -10,6 +10,7 @@ export const EN: Record<string, string> = {
   "设置": "Settings",
   "正在下载行情…": "Downloading prices…",
   "主导航": "Main navigation",
+  "{source}行业 {n}": "{source} industries {n}",
   "{time} 的数据": "As of {time}",
   "涨停数据暂时取不到": "Limit-up data unavailable for now",
   "板块数据暂时取不到": "Sector data unavailable for now",

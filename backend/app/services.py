@@ -601,6 +601,7 @@ def market_boards(s: Session, user: User) -> dict:
         "concepts_up": p.boards("concept", 10, False),
         "concepts_down": p.boards("concept", 10, True),
         "holdings": holdings,
+        "source": (l2 or [{}])[0].get("source"),  # 新浪 when Eastmoney is down: a different industry list, and no l1
         "saved_at": _saved_at(p, "boards:l1:None:False", "boards:l2:None:False", "boards:concept:10:False", "boards:concept:10:True"),
     }
 
