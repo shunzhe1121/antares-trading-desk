@@ -316,7 +316,7 @@ def test_limit_summary_distribution_and_rotation():
     lim = mood.limit_summary(zt, [], zb)
     assert (lim["zt"], lim["dt"], lim["zb"], lim["max_streak"], lim["first_board"]) == (5, 0, 1, 4, 2)
     assert lim["seal_rate"] == round(5 / 6, 4)
-    assert [(r["streak"], r["count"]) for r in lim["ladder"]] == [(4, 1), (2, 2)]
+    assert [(r["streak"], r["count"]) for r in lim["ladder"]] == [(4, 1), (2, 2), (1, 2)]
     assert lim["hot_industries"][0] == {"name": "电池", "count": 3}
 
     dist = mood.distribution({11: 417, -11: 2, 0: 12})

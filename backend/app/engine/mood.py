@@ -10,7 +10,7 @@ def limit_summary(zt: list[dict], dt: list[dict], zb: list[dict]) -> dict:
     n_zt, n_dt, n_zb = len(zt), len(dt), len(zb)
     streaks = Counter(r.get("streak") or 1 for r in zt)
     ladder = []
-    for k in sorted((k for k in streaks if k >= 2), reverse=True):
+    for k in sorted(streaks, reverse=True):  # down to the first board, which lists its names like the rest
         names = [r for r in zt if (r.get("streak") or 1) == k]
         ladder.append({"streak": k, "count": streaks[k], "stocks": [{"code": r["code"], "name": r["name"], "industry": r.get("industry", "")} for r in names[:12]]})
     industries = Counter(r.get("industry") for r in zt if r.get("industry"))

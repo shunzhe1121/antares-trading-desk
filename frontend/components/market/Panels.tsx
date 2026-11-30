@@ -85,13 +85,6 @@ export function Ladder({ limits, held }: { limits: NonNullable<MarketMood["limit
             </ul>
           </div>
         ))}
-        <div className="w-[150px] shrink-0">
-          <p className="flex items-baseline gap-2 border-b border-line pb-2">
-            <span className="readout text-[24px]">1</span>
-            <span className="text-[12px] text-ink-2">{t("板 · {n} 只", { n: limits.first_board })}</span>
-          </p>
-
-        </div>
       </div>
       {limits.hot_industries.length > 0 && (
         <p className="mt-5 flex flex-wrap items-baseline gap-x-4 gap-y-1 text-[12px]">
