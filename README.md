@@ -36,24 +36,44 @@
 
 「我的规则」里的数都是你自己定的，默认值是常见做法：单笔止损最多亏净资产 1%；净资产从高点回撤 10% 进入 20 个交易日的冷静期（不入金、不补仓、单笔风险减半），回撤 20% 只减不加；市场偏弱时单只不超过 15%、总仓位不超过 50%。**这些规则只用来提醒，不会拦你的任何操作**，不想要哪条就在提醒页关掉。
 
-## 在 Windows 上启动（第一次约 10 分钟）
+## 快速开始
 
-1. 安装 [Docker Desktop](https://www.docker.com/products/docker-desktop/)，安装时勾选使用 WSL 2。
-2. 下载代码并启动（不用 git 的话，在本页点 Code → Download ZIP，解压后进到那个文件夹）：
-   ```powershell
-   git clone https://github.com/shunzhe1121/antares-trading-desk.git
-   cd antares-trading-desk
-   docker compose up -d --build
-   ```
-3. 浏览器打开 http://localhost:3000，剩下的都在「设置」页里做，每一项都带步骤说明：
-   - 把券商导出的交割单拖进去（文本、.xls、.xlsx 都行），或者连上同花顺投资账本自动同步；
-   - 填日亏损额度、两融警戒线，看一眼「我的规则」的默认值合不合适；
-   - 接企业微信或飞书群机器人（推送提醒、收盘复盘、周报）；
-   - 选一个大模型、贴上 API Key（写收盘复盘，不填就不写）。
+第一次大约 10 分钟，Windows 和 Mac 都一样。
 
-不用改任何文件。在中国大陆下载镜像失败时，见 `env.example` 最后几行。
+**1. 装 Docker。** 下载 [Docker Desktop](https://www.docker.com/products/docker-desktop/) 并打开（Windows 安装时勾选使用 WSL 2），等它显示 Engine running。
 
-以后更新代码：`git pull` 后再跑一次 `docker compose up -d --build`。
+**2. 让 AI 助手帮你下载和启动。** 把下面这段话原样发给能在你电脑上执行命令的 AI 助手（Claude Code、Claude 桌面版、Cursor、Codex 等都行）：
+
+```text
+请帮我在这台电脑上安装并启动 Antares Trading Desk（https://github.com/shunzhe1121/antares-trading-desk）：
+1. 先运行 docker info 确认 Docker 正在运行；没运行就停下来，提醒我打开 Docker Desktop。
+2. 代码放在我的用户目录下的 antares-trading-desk 文件夹：有 git 就 git clone，没有就下载
+   https://github.com/shunzhe1121/antares-trading-desk/archive/refs/heads/main.zip 解压过去。
+   这个文件夹已经存在的话，改成更新代码（git pull，或重新下载覆盖），但不要动里面的 data 文件夹。
+3. 在这个文件夹里运行 docker compose up -d --build。拉镜像或装依赖超时的话（多半是在中国大陆），
+   把 env.example 复制成 .env，取消最后三行镜像源的注释再重试；一个镜像源不行就换 env.example 里提到的另一个。
+4. 等 http://localhost:3000/api/health 能打开后告诉我装好了，并帮我在浏览器里打开 http://localhost:3000。
+data 文件夹里是我的交易数据，任何时候都不要修改或删除它。
+```
+
+以后更新也是同一段话：助手会拉最新代码、重新构建，数据保留。
+
+**3. 导入你的交易记录。** 两种方式，可以只用一种，也可以一起用（重复的成交会自动去掉）：
+
+- **同花顺投资账本（推荐，之后自动同步）**：先在同花顺 App 或电脑版的「投资账本」里添加你的券商账户（普通和两融都加），然后在「设置 → 同花顺投资账本」点「连接」、登录同花顺并同意授权。连上后会立刻同步一次，之后按你选的频率自动同步（收盘后 / 午间和收盘后）。第一次只取最近 60 天。
+- **交割单**：在券商软件里导出交割单或对账单（文本、.xls、.xlsx 都行），拖进「设置」页最上面的导入圈。想看更早的历史就用这个，不同时间段的导出可以重叠。
+
+**4. 剩下的都在「设置」页里**：填日亏损额度、两融警戒线，看一眼「我的规则」的默认值合不合适；想收推送就接企业微信或飞书群机器人；想让大模型写收盘复盘就填一个 API Key（不填就按规则写，不花 token）。不用改任何文件。
+
+### 不用 AI 助手，自己敲命令
+
+```powershell
+git clone https://github.com/shunzhe1121/antares-trading-desk.git
+cd antares-trading-desk
+docker compose up -d --build
+```
+
+浏览器打开 http://localhost:3000。在中国大陆下载镜像失败时，见 `env.example` 最后几行。以后更新：`git pull` 后再跑一次 `docker compose up -d --build`。
 
 ### 先用演示数据看看
 
@@ -74,7 +94,7 @@ docker compose -f docker-compose.demo.yml up -d --build
 ## 数据从哪来
 
 - **交割单**：在「设置」页上传。重复记录会自动跳过，不同时间段的导出可以重叠。只有名称没有代码的股票会先按名称自动补，补不上的弹窗让你点选。你的券商格式读不了的话，提 Issue 贴上表头那一行（不用贴成交）。
-- **同花顺投资账本**：在「设置」页点连接、授权后自动同步成交和持仓，频率可选（收盘后 / 午间和收盘后 / 不自动）。也可以把 [docs/bridge.md](docs/bridge.md) 格式的 JSON 放进 `data/inbox/`，每 10 分钟自动导入。
+- **同花顺投资账本**：连接方法见上面的快速开始。同步的是投资账本里已有的成交和持仓，同花顺那边很久没刷新时，这里也拿不到最新的。另一种接法是把 [docs/bridge.md](docs/bridge.md) 格式的 JSON 放进 `data/inbox/`，每 10 分钟自动导入。
 - **行情**：默认用 akshare 和公开行情站点（免费，仅限个人使用）。环境卡的估值和成交来自中证指数官网，国债收益率和两融余额来自东方财富数据中心。各站点是否正常在「设置 → 行情与数据」能看到。
 - **两融负债**：在「持仓」页填一次券商 App 里的融资负债和维持担保比例，之后按每天的成交往后推算（标着"估算"，推算超过 5 个交易日会提醒你再校准一次）；没填时用投资账本的账户快照。
 
