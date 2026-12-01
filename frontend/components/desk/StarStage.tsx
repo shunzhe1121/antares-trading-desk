@@ -44,7 +44,7 @@ export default function StarStage({ pnl, pnlPct, net, leverage, limits }: { pnl:
     ro.observe(el);
     return () => ro.disconnect();
   }, []);
-  const font = Math.round(Math.min(88, Math.max(40, size.h * 0.13)));
+  const font = Math.round(Math.min(108, Math.max(48, size.h * 0.16)));
 
   // where the figure sits relative to the star, in canvas heights (as AntaresStar measures)
   const [toStar, setToStar] = useState({ dx: 0.6, dy: 0.3 });
@@ -106,7 +106,7 @@ export default function StarStage({ pnl, pnlPct, net, leverage, limits }: { pnl:
       }}
     >
       {emblem === "galaxy" ? (
-        <AntaresGalaxy input={{ pnlPct: pnlPct ?? 0, budgetLeft: 1 - used }} pulse={pulse} />
+        <AntaresGalaxy input={{ pnlPct: pnlPct ?? 0 }} pulse={pulse} />
       ) : (
         <AntaresStar input={{ pnlPct: pnlPct ?? 0, net, leverage: leverage ?? 1, budgetLeft: 1 - used, money }} pulse={pulse} />
       )}

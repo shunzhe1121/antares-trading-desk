@@ -10,7 +10,7 @@ export const EN: Record<string, string> = {
   "设置": "Settings",
   "正在下载行情…": "Downloading prices…",
   "主导航": "Main navigation",
-  "心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白，星系平面上的细环亮着的弧是今天还剩的亏损额度。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。": "The Antares galaxy: a spiral of tens of thousands of stars with Antares at its heart. How far and how bright the arms reach is the size of today's move; the core is gold on a gain and silver on a loss; the lit arc of the thin ring in the galaxy's plane is today's loss budget left. Drag to turn it, the pointer brushes stars aside, and a click sends a shock wave out from the core.",
+  "心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。": "The Antares galaxy: a spiral of tens of thousands of stars with Antares at its heart. How far and how bright the arms reach is the size of today's move; the core is gold on a gain and silver on a loss. Drag to turn it, the pointer brushes stars aside, and a click sends a shock wave out from the core.",
   "今天清仓": "Sold out today",
   "导入成交": "Import fills",
   "拖入券商导出的 .xls / .csv，或连上同花顺投资账本自动同步。两边有重复的成交会自动跳过。": "Drop a broker export (.xls / .csv), or link Tonghuashun's investment ledger to sync on its own. Fills present in both are skipped.",

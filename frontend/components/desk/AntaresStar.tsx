@@ -80,20 +80,21 @@ void main(){
   float warp = fbm(q*1.2);
   float conv = fbm(q + warp*1.6);
   // granulation: bright cell centres, dark lanes between them
-  float lanes = abs(snoise(p*16.0 + vec3(t*3.0, -t*2.0, t)));
-  float gran = smoothstep(0.02, 0.32, lanes);
+  // soft, large cells: a gas, not a rock
+  float lanes = abs(snoise(p*7.0 + vec3(t*3.0, -t*2.0, t)));
+  float gran = smoothstep(0.0, 0.45, lanes);
   // a few slow dark spots
   float spots = smoothstep(0.55, 0.72, fbm(p*2.4 + vec3(4.0, t*0.25, 1.0)));
-  float heat = clamp(0.5 + 0.55*conv, 0.0, 1.0) * mix(0.7, 1.0, gran) * (1.0 - 0.6*spots);
-  vec3 ember = vec3(0.62, 0.52, 0.44);
-  vec3 white = vec3(1.0, 0.985, 0.96);
+  float heat = clamp(0.55 + 0.55*conv, 0.0, 1.0) * mix(0.85, 1.0, gran) * (1.0 - 0.35*spots);
+  vec3 ember = vec3(0.95, 0.6, 0.34);   // cooler gas glows orange, hot cells near white: it emits light
+  vec3 white = vec3(1.0, 0.95, 0.86);
   vec3 col = mix(ember, white, heat);
   // limb darkening, warmer and dimmer at the edge like a real star
   float mu = clamp(dot(vNormalW, vViewW), 0.0, 1.0);
-  col *= mix(vec3(0.62, 0.5, 0.42), vec3(1.0), pow(mu, 0.6)) * pow(mu, 0.32);
-  // kept below white so the granulation reads; only hot cells and flares reach the bloom
-  // well below white on a quiet day, so the granulation reads and only flares reach the bloom
-  col *= (0.48 + 0.42*uEnergy + 1.2*uFlare) * mix(0.75, 1.25, pow(mu, 1.4));
+  col *= mix(vec3(0.9, 0.55, 0.35), vec3(1.0), pow(mu, 0.6)) * pow(mu, 0.22);
+  col *= (0.72 + 0.35*uEnergy + 1.2*uFlare) * mix(0.85, 1.1, pow(mu, 1.4));
+  // the edge is glowing gas thinning into the corona, not the rim of a solid ball
+  col += vec3(1.0, 0.62, 0.36) * pow(1.0 - mu, 2.2) * (0.45 + 0.4*uEnergy);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -106,16 +107,18 @@ ${NOISE}
 void main(){
   vec2 c = (vUv - 0.5) * 2.0;         // -1..1 across the sheet
   float r = length(c) * 4.0;           // in star radii: the sheet is 8 radii wide
-  if (r < 0.98) discard;
+  if (r < 0.82) discard;   // starts inside the limb, drawn over it: the edge dissolves into glow
   float a = atan(c.y, c.x);
   float t = uTime * 0.05;
   // streamers: angular noise stretched outwards
   float rays = fbm(vec3(cos(a)*2.2, sin(a)*2.2, r*0.55 - t*2.0));
   float fine = snoise(vec3(cos(a)*9.0, sin(a)*9.0, r*1.4 - t*5.0));
-  float fall = exp(-(r - 1.0) * (2.6 - 0.9*uEnergy - 0.8*uFlare));
-  float glow = fall * (0.55 + 0.55*rays + 0.18*fine) + exp(-(r - 1.0)*9.0)*0.9;
+  float h = max(r - 1.0, 0.0);
+  float fall = exp(-h * (2.6 - 0.9*uEnergy - 0.8*uFlare));
+  float glow = fall * (0.55 + 0.55*rays + 0.18*fine) + exp(-h*9.0)*0.9;
+  glow *= smoothstep(0.82, 1.02, r);   // fade in across the limb
   glow *= 0.32 + 0.6*uEnergy + 1.3*uFlare;
-  vec3 col = mix(vec3(1.0, 0.93, 0.86), vec3(1.0), clamp(fall*1.3, 0.0, 1.0));
+  vec3 col = mix(vec3(1.0, 0.74, 0.5), vec3(1.0, 0.92, 0.84), clamp(fall*1.3, 0.0, 1.0));
   gl_FragColor = vec4(col * glow, glow);
 }`;
 
@@ -210,7 +213,7 @@ function useReducedMotion() {
 }
 
 function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: number; reduced: boolean; small: boolean }) {
-  const R = Math.min(1.3, Math.max(0.75, 0.95 + 0.17 * Math.log10(Math.max(input.net, 1e4) / 3e5)));
+  const R = 1.2 * Math.min(1.3, Math.max(0.75, 0.95 + 0.17 * Math.log10(Math.max(input.net, 1e4) / 3e5)));
   const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6); // a 6% day is as wild as it gets; small days still differ
   const tilt = Math.min(0.75, Math.max(0, (input.leverage - 1) * 0.7)); // radians; flat at no leverage
   const { size } = useThree();
@@ -235,7 +238,7 @@ function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: numb
     return {
       sky: m(SKY_VS, DOT_FS, additive),
       disc: m(DISC_VS, DOT_FS, additive),
-      corona: m(SHEET_VS, CORONA_FS, additive),
+      corona: m(SHEET_VS, CORONA_FS, { ...additive, depthTest: false }), // drawn over the limb, see CORONA_FS
       surface: m(SURFACE_VS, SURFACE_FS),
       loops: m(LOOP_VS, DOT_FS, additive),
       wind: m(WIND_VS, DOT_FS, additive),
@@ -370,7 +373,6 @@ function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: numb
   const star = useRef<THREE.Group>(null);
   const companion = useRef<THREE.Group>(null);
   const shock = useRef<THREE.Mesh>(null);
-  const hover = useRef(0);
   const flare = useRef(0);
   const shockAge = useRef(9);
 
@@ -389,7 +391,7 @@ function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: numb
     const rise = reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (time - born.current) / 2.0), 3);
     u.uEnergy.value = energyRef.current * rise;
     flare.current = Math.max(0, flare.current - dt * 0.45);
-    const target = hover.current * 0.35 + flare.current;
+    const target = flare.current;
     u.uFlare.value += (target - u.uFlare.value) * Math.min(1, dt * 4);
     if (!reduced && star.current) star.current.rotation.y += dt * 0.05;
     if (companion.current) {
@@ -440,7 +442,7 @@ function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: numb
         </Billboard>
 
         <group ref={star}>
-          <mesh material={mats.surface} onPointerOver={() => (hover.current = 1)} onPointerOut={() => (hover.current = 0)}>
+          <mesh material={mats.surface}>
             <sphereGeometry args={[R, 128, 128]} />
           </mesh>
           <points geometry={loops.g} material={mats.loops} />
@@ -484,7 +486,7 @@ export default function AntaresStar({ input, pulse, label }: { input: StarInput;
         <Scene input={input} pulse={pulse} reduced={reduced} small={small} />
         <OrbitControls enablePan={false} enableZoom={false} autoRotate={!reduced} autoRotateSpeed={0.35} enableDamping dampingFactor={0.06} minPolarAngle={Math.PI * 0.28} maxPolarAngle={Math.PI * 0.68} />
         <EffectComposer multisampling={0}>
-          <Bloom mipmapBlur intensity={0.85} luminanceThreshold={0.55} luminanceSmoothing={0.35} radius={0.75} />
+          <Bloom mipmapBlur intensity={0.8} luminanceThreshold={0.62} luminanceSmoothing={0.35} radius={0.75} />
           <Vignette eskil={false} offset={0.25} darkness={0.75} />
         </EffectComposer>
       </Canvas>

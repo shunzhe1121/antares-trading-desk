@@ -4,7 +4,6 @@
    What it shows is the account:
    - how far the arms reach and how bright they are: today's move;
    - the warmth of the core: gold on a gain, silver on a loss;
-   - the hairline ring in the galaxy's plane: today's loss budget, the lit arc is what is left.
    It unfolds out of the core while the number counts up. Drag to turn it; the pointer pushes the stars
    aside as it passes; every pulse (StarStage sends one when the count ends and on each click) sends a
    shock wave out through the arms, and StarStage times the number's sheen to its arrival using CORE and
@@ -12,14 +11,14 @@
 
    Materials are built in useMemo around one uniforms object and passed with material={}: written as
    JSX, `uniforms` is copied into each material and per-frame updates never reach the shaders. */
-import { Line, OrbitControls } from "@react-three/drei";
+import { OrbitControls } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "@/lib/i18n";
 
-export type GalaxyInput = { pnlPct: number; budgetLeft: number };
+export type GalaxyInput = { pnlPct: number };
 
 /** Where the core appears, in units of the canvas height from its centre (x to the right, y up). */
 export const CORE = { x: 0, y: 0.02 };
@@ -250,7 +249,6 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: GalaxyInput
   }, [pulse]);
 
   const group = useRef<THREE.Group>(null);
-  const ringGroup = useRef<THREE.Group>(null);
   const plane = useMemo(() => new THREE.Plane(), []);
   const hit = useMemo(() => new THREE.Vector3(), []);
   const born = useRef<number | null>(null);
@@ -264,8 +262,7 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: GalaxyInput
     u.uTime.value = time;
     u.uUnfold.value = unfold;
     u.uEnergy.value = e;
-    u.uReach.value = 2.0 + 0.5 * e; // a quiet day still fills the stage; a big day spreads further
-    if (ringGroup.current) ringGroup.current.scale.setScalar(u.uReach.value * 1.22 * unfold + 0.001);
+    u.uReach.value = 2.4 + 0.6 * e; // a quiet day still fills the stage; a big day spreads further
     u.uWave.value = waveAt.current === null || reduced ? -1 : time - waveAt.current;
     // where the pointer meets the galaxy's plane, in the galaxy's own frame
     const g = group.current;
@@ -280,16 +277,6 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: GalaxyInput
     } else u.uMouseOn.value *= 0.9;
   });
 
-  const budget = useMemo(() => {
-    const R = 1; // scaled each frame to sit just outside the arms
-    const pts = (from: number, to: number) =>
-      Array.from({ length: 161 }, (_, i) => {
-        const a = (from + (to - from) * (i / 160)) * Math.PI * 2;
-        return new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R);
-      });
-    return { all: pts(0, 1), left: input.budgetLeft > 0.002 ? pts(1 - input.budgetLeft, 1) : null };
-  }, [input.budgetLeft]);
-
   return (
     <>
       <points geometry={sky} material={mats.sky} />
@@ -298,10 +285,6 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: GalaxyInput
         <points geometry={stars} material={mats.galaxy} renderOrder={2} />
         <points geometry={dust} material={mats.dust} renderOrder={3} />
         <points geometry={corePoint} material={mats.core} renderOrder={4} />
-        <group ref={ringGroup}>
-          <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.05} />
-          {budget.left && <Line points={budget.left} color="#F2F2EE" lineWidth={1.1} transparent opacity={0.22} />}
-        </group>
       </group>
     </>
   );
@@ -327,7 +310,7 @@ export default function AntaresGalaxy({ input, pulse }: { input: GalaxyInput; pu
         camera={{ position: [0, 0, CAM_Z], fov: FOV, near: 0.1, far: 100 }}
         dpr={[1, 1.5]}
         gl={{ antialias: false, alpha: true, powerPreference: "high-performance" }}
-        aria-label={t("心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白，星系平面上的细环亮着的弧是今天还剩的亏损额度。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。")}
+        aria-label={t("心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。")}
       >
         <Scene input={input} pulse={pulse} reduced={reduced} small={small} pointerIn={pointerIn} />
         <OrbitControls
