@@ -7,7 +7,7 @@
    - the hairline ring in the galaxy's plane: today's loss budget, the lit arc is what is left.
    It unfolds out of the core while the number counts up. Drag to turn it; the pointer pushes the stars
    aside as it passes; every pulse (StarStage sends one when the count ends and on each click) sends a
-   shock wave out through the arms, and StarStage times the number's sheen to its arrival using CORE and
+   shock wave out through the arms, and StarStage times the number's sheen to its arrival using coreAt and
    WAVE_SPEED. Particles are moved in the vertex shader, so the CPU does almost nothing per frame.
 
    Materials are built in useMemo around one uniforms object and passed with material={}: written as
@@ -21,15 +21,16 @@ import { t } from "@/lib/i18n";
 
 export type StarInput = { pnlPct: number; budgetLeft: number };
 
-/** Where the core appears, in units of the canvas height from its centre (x to the right, y up). */
-export const CORE = { x: 0.27, y: 0.04 };
+/** Where the core appears for a canvas of this width / height, in units of the canvas height from its
+ *  centre (x to the right, y up): right of centre, further right on wide screens, leaving the left
+ *  side to the figure. */
+export const coreAt = (aspect: number) => ({ x: Math.min(0.55, Math.max(0.2, aspect * 0.5 - 0.75)), y: 0.02 });
 /** How fast the shock wave spreads, in canvas heights per second. */
 export const WAVE_SPEED = 0.55;
 
 const CAM_Z = 7;
 const FOV = 40;
 const UNIT = 2 * CAM_Z * Math.tan(((FOV / 2) * Math.PI) / 180); // world units per canvas height at z = 0
-const CENTER = new THREE.Vector3(CORE.x * UNIT, CORE.y * UNIT, 0);
 const TILT = new THREE.Euler(0.95, 0, 0.28); // the galaxy seen at a slant
 
 /* ---------------------------------------------------------------- GLSL */
@@ -139,8 +140,9 @@ function galaxy(n: number, layer: Layer, seed: number) {
   const color = new Float32Array(n * 3);
   const c = new THREE.Color();
   for (let i = 0; i < n; i++) {
-    const bulge = layer === "stars" && r() < 0.16;
-    const rr = bulge ? Math.pow(r(), 2.2) * 0.22 : layer === "stars" ? Math.pow(r(), 1.35) : 0.12 + Math.pow(r(), 1.1) * 0.85;
+    // the arms start outside a round bulge, so the centre is one smooth glow and not a cross
+    const bulge = layer === "stars" && r() < 0.2;
+    const rr = bulge ? Math.pow(r(), 1.8) * 0.2 : layer === "stars" ? 0.12 + Math.pow(r(), 1.35) * 0.88 : (layer === "dust" ? 0.3 : 0.24) + Math.pow(r(), 1.1) * (layer === "dust" ? 0.7 : 0.76);
     const arm = (i % arms) / arms;
     radius[i] = rr;
     // dust sits on the inner (trailing) edge of each arm
@@ -148,13 +150,13 @@ function galaxy(n: number, layer: Layer, seed: number) {
     angle[i] = arm * Math.PI * 2 + rr * 5.2 + lag + (r() - 0.5) * (bulge ? 6.3 : layer === "stars" ? 0.35 : 0.25);
     const spread = layer === "stars" ? 1 : 0.6;
     const s = () => Math.pow(r(), 3) * (r() < 0.5 ? 1 : -1) * spread;
-    jitter.set([s(), s() * (bulge ? 0.9 : 0.25), s()], i * 3);
+    jitter.set(bulge ? [(r() - 0.5) * 0.5, (r() - 0.5) * 0.3, (r() - 0.5) * 0.5] : [s(), s() * 0.25, s()], i * 3);
     c.copy(INNER).lerp(OUTER, Math.min(1, rr * 1.25));
     const pick = r();
     if (layer === "stars") {
       if (!bulge && pick < 0.02 && rr > 0.25) c.copy(KNOT);
       // most stars faint, a few bright: what makes it read as stars and not sand
-      c.multiplyScalar(pick > 0.97 ? 1.2 : 0.22 + Math.pow(r(), 2) * 0.55);
+      c.multiplyScalar((pick > 0.97 ? 1.2 : 0.22 + Math.pow(r(), 2) * 0.55) * (bulge ? 0.55 : 1));
       size[i] = pick > 0.97 ? 1.9 : 0.45 + r() * 0.7;
     } else if (layer === "gas") {
       if (pick < 0.12 && rr > 0.3) c.copy(KNOT);
@@ -178,6 +180,8 @@ function galaxy(n: number, layer: Layer, seed: number) {
 
 function Scene({ input, pulse, reduced, small, pointerIn }: { input: StarInput; pulse: number; reduced: boolean; small: boolean; pointerIn: React.RefObject<boolean> }) {
   const { size } = useThree();
+  const at = coreAt(size.width / Math.max(1, size.height));
+  const center = useMemo(() => new THREE.Vector3(at.x * UNIT, at.y * UNIT, 0), [at.x, at.y]);
   const px = Math.max(1.2, size.height * 0.0042);
   const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6);
 
@@ -263,7 +267,7 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: StarInput; 
     u.uTime.value = time;
     u.uUnfold.value = unfold;
     u.uEnergy.value = e;
-    u.uReach.value = 1.3 + 0.85 * e;
+    u.uReach.value = 2.0 + 0.5 * e; // a quiet day still fills the stage; a big day spreads further
     if (ringGroup.current) ringGroup.current.scale.setScalar(u.uReach.value * 1.22 * unfold + 0.001);
     u.uWave.value = waveAt.current === null || reduced ? -1 : time - waveAt.current;
     // where the pointer meets the galaxy's plane, in the galaxy's own frame
@@ -292,7 +296,7 @@ function Scene({ input, pulse, reduced, small, pointerIn }: { input: StarInput; 
   return (
     <>
       <points geometry={sky} material={mats.sky} />
-      <group ref={group} position={CENTER} rotation={TILT}>
+      <group ref={group} position={center} rotation={TILT}>
         <points geometry={gas} material={mats.gas} renderOrder={1} />
         <points geometry={stars} material={mats.galaxy} renderOrder={2} />
         <points geometry={dust} material={mats.dust} renderOrder={3} />

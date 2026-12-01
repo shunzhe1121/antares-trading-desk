@@ -3,7 +3,7 @@
 import { animate, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { moneyHex } from "@/lib/lab";
-import AntaresStar, { CORE, WAVE_SPEED } from "./AntaresStar";
+import AntaresStar, { coreAt, WAVE_SPEED } from "./AntaresStar";
 import { type Limits, pctText, signedYuan, yuan } from "./data";
 import { t } from "@/lib/i18n";
 
@@ -39,7 +39,8 @@ export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; p
     const o = b.getBoundingClientRect();
     const x = (r.left + r.width / 2 - o.left - o.width / 2) / o.height;
     const y = -(r.top + r.height / 2 - o.top - o.height / 2) / o.height;
-    setToStar({ dx: CORE.x - x, dy: CORE.y - y });
+    const core = coreAt(o.width / Math.max(1, o.height));
+    setToStar({ dx: core.x - x, dy: core.y - y });
   }, [size, font]);
   const lightAngle = (Math.atan2(toStar.dx, toStar.dy) * 180) / Math.PI; // CSS: 0deg points up, 90deg right
 
