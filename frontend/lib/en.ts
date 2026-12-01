@@ -10,7 +10,7 @@ export const EN: Record<string, string> = {
   "设置": "Settings",
   "正在下载行情…": "Downloading prices…",
   "主导航": "Main navigation",
-  "心宿二日全食：黑盘中间是今日盈亏，日冕的亮度和伸展是今天的波动，边缘的日珥是盈亏颜色，冕流拉长是杠杆，外圈亮着的弧是今天还剩的亏损额度。点一下有耀斑。": "Antares in total eclipse: today's P&L sits in the black disc; how bright and far the corona reaches is the size of today's move, the prominences on the rim carry the P&L colour, stretched streamers mean leverage, and the lit arc of the outer ring is today's loss budget left. Click for a flare.",
+  "心宿二星云：心宿二吹开的空腔里是发蓝光的气体，四周的尘埃壁被照亮的边缘，赚钱时是金色，亏钱时是银蓝色。空腔的大小和亮度是今天的涨跌幅，星外的细环亮着的弧是今天还剩的亏损额度。点一下，星会放出一圈光波。": "The Antares nebula: blue-glowing gas fills the cavity Antares has blown out, and the lit edges of the dust walls round it turn gold on a gain and silver-blue on a loss. The cavity's size and glow follow today's move; the lit arc of the thin ring round the star is today's loss budget left. Click and the star sends out a wave of light.",
   "今天清仓": "Sold out today",
   "导入成交": "Import fills",
   "拖入券商导出的 .xls / .csv，或连上同花顺投资账本自动同步。两边有重复的成交会自动跳过。": "Drop a broker export (.xls / .csv), or link Tonghuashun's investment ledger to sync on its own. Fills present in both are skipped.",

@@ -105,7 +105,7 @@ export default function Today() {
           <AnimatePresence mode="popLayout" initial={false}>
             {star ? (
               <motion.div key="star" className="absolute inset-0" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.35 }}>
-                <StarStage pnl={pnl} pnlPct={d.dash?.today_pnl_pct} net={net} leverage={d.margin?.leverage} limits={d.limits} />
+                <StarStage pnl={pnl} pnlPct={d.dash?.today_pnl_pct} net={net} limits={d.limits} />
                 <button onClick={() => toggle(false)} className="absolute right-4 top-4 rounded-full border border-[#F2F2EE]/15 bg-black/40 px-3.5 py-1.5 text-[12px] text-[#F2F2EE]/80 backdrop-blur hover:text-[#F2F2EE]">
                   {t("回到盯盘")}
                 </button>
