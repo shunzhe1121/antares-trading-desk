@@ -1,244 +1,350 @@
 "use client";
 
-/* The desk's emblem: Antares at the heart of a nebula, drawn in the Hubble palette — the star has blown
-   out a cavity of blue-glowing gas, and the walls of dust round it are traced by bright edges where they
-   face the light. What it shows is the account:
-   - the size of the cavity and how brightly it glows: today's move;
-   - the colour of the edges: gold on a gain, silver-blue on a loss;
-   - the faint ring round the star: today's loss budget, the lit arc is what is left.
-   A wave of light runs out from the star when the stage opens and on every click (StarStage times the
-   number's sheen to its arrival with WAVE_SPEED). The pointer tilts the cloud a little. It is one
-   fragment shader on a plain WebGL canvas, drawn below device resolution to stay light. With "reduce
-   motion" one still frame is drawn. */
-import { useEffect, useRef } from "react";
+/* The desk's emblem: a galaxy of glowing particles with Antares at its heart, in three.js.
+   What it shows is the account:
+   - how far the arms reach and how bright they are: today's move;
+   - the warmth of the core: gold on a gain, silver on a loss;
+   - the hairline ring in the galaxy's plane: today's loss budget, the lit arc is what is left.
+   It unfolds out of the core while the number counts up. Drag to turn it; the pointer pushes the stars
+   aside as it passes; every pulse (StarStage sends one when the count ends and on each click) sends a
+   shock wave out through the arms, and StarStage times the number's sheen to its arrival using CORE and
+   WAVE_SPEED. Particles are moved in the vertex shader, so the CPU does almost nothing per frame.
+
+   Materials are built in useMemo around one uniforms object and passed with material={}: written as
+   JSX, `uniforms` is copied into each material and per-frame updates never reach the shaders. */
+import { Line, OrbitControls } from "@react-three/drei";
+import { Canvas, useFrame, useThree } from "@react-three/fiber";
+import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
+import { useEffect, useMemo, useRef, useState } from "react";
+import * as THREE from "three";
 import { t } from "@/lib/i18n";
 
 export type StarInput = { pnlPct: number; budgetLeft: number };
 
-/** Where the star sits, in units of the canvas height from its centre (x to the right, y up). */
-export const CORE = { x: 0.24, y: 0.05 };
-/** How fast the wave of light spreads, in canvas heights per second. */
+/** Where the core appears, in units of the canvas height from its centre (x to the right, y up). */
+export const CORE = { x: 0.27, y: 0.04 };
+/** How fast the shock wave spreads, in canvas heights per second. */
 export const WAVE_SPEED = 0.55;
 
-const FRAG = /* glsl */ `precision highp float;
-uniform vec2 uRes; uniform float uTime; uniform float uEnergy; uniform float uSign; uniform vec2 uCore;
-uniform vec2 uMouse; uniform float uWave; uniform float uBudget;
-float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-float hash3(vec3 p){ p = fract(p*0.3183099 + 0.1); p *= 17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
-float noise(vec3 x){
-  vec3 i = floor(x); vec3 f = fract(x); f = f*f*(3.0-2.0*f);
-  return mix(mix(mix(hash3(i+vec3(0,0,0)),hash3(i+vec3(1,0,0)),f.x), mix(hash3(i+vec3(0,1,0)),hash3(i+vec3(1,1,0)),f.x),f.y),
-             mix(mix(hash3(i+vec3(0,0,1)),hash3(i+vec3(1,0,1)),f.x), mix(hash3(i+vec3(0,1,1)),hash3(i+vec3(1,1,1)),f.x),f.y), f.z);
-}
-float fbm(vec3 p){ float s=0.0, a=0.5; for(int i=0;i<6;i++){ s+=a*noise(p); p=p*2.03+vec3(3.1,1.7,5.3); a*=0.5; } return s; }
+const CAM_Z = 7;
+const FOV = 40;
+const UNIT = 2 * CAM_Z * Math.tan(((FOV / 2) * Math.PI) / 180); // world units per canvas height at z = 0
+const CENTER = new THREE.Vector3(CORE.x * UNIT, CORE.y * UNIT, 0);
+const TILT = new THREE.Euler(0.95, 0, 0.28); // the galaxy seen at a slant
 
-// one density field; everything is read off it: blue cavities, bright edges, dark dust
-float field(vec2 p, float t){
-  vec3 q = vec3(p, t);
-  vec2 w = vec2(fbm(q*0.9 + vec3(0.0,0.0,1.0)), fbm(q*0.9 + vec3(5.2,1.3,2.0)));
-  vec2 w2 = vec2(fbm(vec3(p*1.7 + w*2.0, t + 3.0)), fbm(vec3(p*1.7 + w*2.0 + 9.1, t + 3.0)));
-  return fbm(vec3(p*1.25 + w2*1.6, t*0.7 + 7.0));
-}
+/* ---------------------------------------------------------------- GLSL */
 
-vec3 stars(vec2 uv){
-  vec3 col = vec3(0.0);
-  for (int k=0;k<3;k++){
-    float sc = 70.0 + float(k)*110.0;
-    vec2 g = uv*sc; vec2 id = floor(g); vec2 f = fract(g)-0.5;
-    float h = hash(id + float(k)*7.0);
-    if (h > 0.88) {
-      vec2 o = vec2(hash(id + 3.1 + float(k)), hash(id + 9.7 + float(k)))-0.5;
-      float d = length(f - o*0.7);
-      float b = pow(hash(id + 21.0), 10.0)*2.0 + 0.05;
-      col += mix(vec3(0.7,0.82,1.0), vec3(1.0,0.86,0.7), hash(id + 4.4)) * b * exp(-d*d*sc*2.5);
-    }
-  }
-  return col;
-}
-float spikeStar(vec2 c, float s){
-  float d = length(c);
-  return (s*s*0.004)/(d*d + s*s*0.0012) + (exp(-abs(c.x)*240.0/s)*exp(-abs(c.y)*8.0/s) + exp(-abs(c.y)*240.0/s)*exp(-abs(c.x)*8.0/s))*0.8;
-}
-
+const GALAXY_VS = /* glsl */ `
+uniform float uTime; uniform float uPx; uniform float uReach; uniform float uUnfold; uniform float uEnergy;
+uniform vec3 uMouse; uniform float uMouseOn; uniform float uWave; uniform float uWaveSpeed;
+attribute float aRadius; attribute float aAngle; attribute vec3 aJitter; attribute float aSize; attribute vec3 aColor;
+varying vec3 vColor; varying float vAlpha;
 void main(){
-  vec2 uv = (gl_FragCoord.xy - 0.5*uRes) / uRes.y;
-  float t = uTime * 0.01;
-  vec2 c = uv - uCore;
-  vec2 cf = c + uMouse*0.025;                       // the cloud sits a little nearer than the stars
-  float warm = uSign > 0.0 ? 1.0 : 0.0;
-
-  // the star blows out a cavity; the gas piles up in a ragged wall round it, thinning outside
-  float reach = 0.4 + 0.3*uEnergy;
-  float edgeN = fbm(vec3(cf*2.2, 4.0 + t));
-  float rr = length(cf*vec2(0.85, 1.15)) * (0.8 + 0.5*edgeN);
-  float wall = exp(-pow((rr - reach)/(reach*0.38), 2.0));
-  float D = field(cf*1.6, t)*0.95 + (wall - 0.42)*0.32 - smoothstep(reach*0.7, 0.0, rr)*0.12;
-  D += 0.05*(fbm(vec3(cf*9.0, 2.0)) - 0.5);
-
-  // the wave of light running out from the star
-  float waveR = uWave * ${WAVE_SPEED.toFixed(2)};
-  float wave = exp(-pow((length(c) - waveR)/0.05, 2.0)) * exp(-uWave*0.55) * step(0.0, uWave);
-
-  // muted, as in real narrow-band images: grey-cyan, not sky blue
-  vec3 teal = vec3(0.2, 0.44, 0.58), deep = vec3(0.03, 0.08, 0.13);
-  vec3 orange = vec3(1.0, 0.45, 0.07), gold = vec3(1.0, 0.82, 0.5);
-  vec3 rimCol = mix(vec3(0.75, 0.85, 1.0), mix(orange, gold, 0.35), warm);
-  float light = 1.0 / (1.0 + dot(c,c)*14.0);
-
-  float cav = smoothstep(0.38, 0.55, D) * (1.0 - smoothstep(0.55, 0.66, D));
-  // edges vary in width and strength along their length and burn brighter where they face the star
-  float vary = fbm(vec3(cf*5.0, 6.0 + t));
-  float rimW = 0.007 + 0.016*vary;
-  float rim = exp(-pow((D - 0.62)/rimW, 2.0)) * (0.35 + 1.1*smoothstep(0.3, 0.7, vary));
-  float e = 0.004;
-  vec2 g = vec2(field((cf + vec2(e, 0.0))*1.6, t) - field((cf - vec2(e, 0.0))*1.6, t), field((cf + vec2(0.0, e))*1.6, t) - field((cf - vec2(0.0, e))*1.6, t));
-  float facing = clamp(-dot(normalize(g + 1e-5), normalize(-c)), -1.0, 1.0) * 0.5 + 0.5;
-  rim *= 0.45 + 0.9*facing;
-  float rimWide = exp(-pow((D - 0.66)/0.06, 2.0)) * (0.4 + 0.8*facing);
-  float dust = smoothstep(0.66, 0.8, D);
-
-  vec3 col = vec3(0.0);
-  float wisps = fbm(vec3(cf*7.0 + D*2.0, 9.0 + t));
-  // the gas glows only in wisps and strands, with dark sky between them: thin, not a solid fill
-  float strands = pow(1.0 - abs(2.0*fbm(vec3(cf*5.5 + D*1.5, 3.0 + t)) - 1.0), 7.0);
-  float gas = smoothstep(0.42, 0.85, wisps) * 0.8 + strands * 0.7;
-  vec3 blueCol = mix(deep, teal, 0.3 + 0.7*light) * gas;
-  blueCol += vec3(0.5, 0.72, 0.82) * pow(wisps, 5.0) * 0.35 * light;
-  col += blueCol * cav * (0.55 + 1.0*light + 1.5*wave);
-  col += rimCol * strands * wall * 0.06 * (0.3 + light) * mix(0.4, 1.0, warm);
-  col += rimCol * rim * (0.5 + 1.5*light + 4.0*wave);
-  col += mix(orange, gold, light) * rimWide * 0.1 * (0.4 + light) * mix(0.25, 1.0, warm);
-  col *= 0.55 + 0.6*uEnergy;
-  float dustTex = fbm(vec3(cf*4.0, 12.0));
-  vec3 bg = stars(uv + uMouse*0.008) * (1.0 - dust*0.55);   // the dust is thin: stars show through it
-  col = col*(1.0 - dust*0.6) + mix(vec3(0.03, 0.018, 0.012), vec3(0.13, 0.065, 0.03), light) * dust * (0.3 + 0.8*dustTex) * mix(0.4, 1.0, warm) + bg;
-
-  // Antares, flaring as a wave leaves it, and a few bright stars caught in the cloud
-  float flash = 1.0 + 2.5*exp(-max(uWave, 0.0)*3.0)*step(0.0, uWave);
-  col += vec3(1.0, 0.86, 0.68) * spikeStar(c, 1.0) * (0.55 + 0.5*uEnergy) * flash;
-  col += vec3(0.75, 0.85, 1.0) * spikeStar(uv - uCore - vec2(-0.78, 0.24), 0.45);
-  col += vec3(1.0, 0.9, 0.8) * spikeStar(uv - uCore - vec2(0.38, -0.36), 0.35);
-  col += vec3(0.8, 0.88, 1.0) * spikeStar(c - vec2(0.12, 0.17), 0.3);
-
-  // the loss budget: a hairline ring round the star, the lit arc is what is left
-  float ringR = 0.2;
-  float ring = exp(-pow((length(c) - ringR)/0.0016, 2.0));
-  float ang = fract(0.25 - atan(c.y, c.x)/6.2831853);           // 0 at the top, clockwise
-  col += vec3(1.0, 0.95, 0.9) * ring * (0.05 + 0.22*step(1.0 - uBudget, ang));
-
-  col = 1.0 - exp(-col*1.35);
-  gl_FragColor = vec4(col, 1.0);
+  float r = aRadius * uReach * uUnfold;
+  // the whole galaxy turns, the inner parts a little faster
+  float ang = aAngle + uTime * (0.05 + 0.06 / (0.35 + aRadius));
+  vec3 p = vec3(cos(ang) * r, 0.0, sin(ang) * r) + aJitter * (0.15 + r * 0.32) * uUnfold;
+  vec2 dir = normalize(p.xz + 1e-4);
+  // the pointer pushes stars aside
+  vec2 dm = p.xz - uMouse.xz;
+  float push = exp(-dot(dm, dm) / 0.18) * uMouseOn;
+  p.xz += normalize(dm + 1e-4) * push * 0.45;
+  // the shock wave: a ring running out through the arms, shoving and lighting what it passes
+  float ring = uWave * uWaveSpeed;
+  float band = exp(-pow((length(p.xz) - ring) / 0.22, 2.0)) * exp(-uWave * 0.7) * step(0.0, uWave);
+  p.xz += dir * band * 0.3;
+  p.y += band * 0.08 * sin(aAngle * 7.0);
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mv;
+  vColor = aColor * (1.0 + band * 2.2 + push * 0.8);
+  vAlpha = (0.55 + 0.6 * uEnergy) * smoothstep(0.0, 0.3, uUnfold);
+  gl_PointSize = uPx * aSize * (1.0 + band * 0.8) * (6.0 / -mv.z);
 }`;
 
-const VERT = /* glsl */ `attribute vec2 a; void main(){ gl_Position = vec4(a, 0.0, 1.0); }`;
+const DOT_FS = /* glsl */ `
+varying vec3 vColor; varying float vAlpha;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
+  if (d > 0.25) discard;
+  gl_FragColor = vec4(vColor * exp(-d * 18.0) * vAlpha, 1.0);
+}`;
 
-/** pulse: bump it to send a wave of light out from the star. */
-export default function AntaresStar({ input, pulse }: { input: StarInput; pulse: number }) {
-  const canvas = useRef<HTMLCanvasElement>(null);
-  const live = useRef({ ...input, waveAt: -1e9 });
+// soft glow of gas along the arms: big, faint sprites that merge into bands
+const GAS_FS = /* glsl */ `
+varying vec3 vColor; varying float vAlpha;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
+  if (d > 0.25) discard;
+  gl_FragColor = vec4(vColor * exp(-d * 16.0) * vAlpha * 0.06, 1.0);
+}`;
+
+// dust lanes: dark, normally blended sprites that dim the stars behind them
+const DUST_FS = /* glsl */ `
+varying vec3 vColor; varying float vAlpha;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
+  if (d > 0.25) discard;
+  gl_FragColor = vec4(vec3(0.018, 0.012, 0.01), exp(-d * 14.0) * 0.28 * min(1.0, vAlpha * 1.4));
+}`;
+
+const SKY_VS = /* glsl */ `
+uniform float uTime; uniform float uPx; attribute float aSeed; varying vec3 vColor; varying float vAlpha;
+void main(){
+  vec4 mv = modelViewMatrix * vec4(position, 1.0);
+  gl_Position = projectionMatrix * mv;
+  vColor = mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.9, 0.78), aSeed);
+  vAlpha = 0.25 + 0.5 * (0.5 + 0.5 * sin(uTime * (0.6 + aSeed * 1.4) + aSeed * 50.0)) * aSeed;
+  gl_PointSize = uPx * (0.5 + aSeed * 0.9);
+}`;
+
+// the core: a hot point with a halo and four diffraction spikes, flaring with each wave
+const CORE_FS = /* glsl */ `
+uniform vec3 uCoreColor; uniform float uWave; uniform float uEnergy; uniform float uUnfold;
+void main(){
+  vec2 c = gl_PointCoord - 0.5; float d = length(c);
+  float flash = 1.0 + 2.0 * exp(-max(uWave, 0.0) * 3.0) * step(0.0, uWave);
+  float core = exp(-d*d*700.0)*2.4 + exp(-d*d*90.0)*0.55 + exp(-d*d*14.0)*0.16;
+  float spikes = (exp(-abs(c.x)*170.0) * exp(-abs(c.y)*5.0) + exp(-abs(c.y)*170.0) * exp(-abs(c.x)*5.0)) * 0.75;
+  gl_FragColor = vec4(uCoreColor * (core + spikes) * (0.6 + 0.5*uEnergy) * flash * uUnfold, 1.0);
+}`;
+const CORE_VS = /* glsl */ `uniform float uPx; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = uPx * 56.0; }`;
+
+/* ---------------------------------------------------------------- the scene */
+
+const rand = (seed: number) => () => {
+  seed = (seed * 16807) % 2147483647;
+  return (seed - 1) / 2147483646;
+};
+
+function useReducedMotion() {
+  const [r, setR] = useState(false);
+  useEffect(() => setR(window.matchMedia("(prefers-reduced-motion: reduce)").matches), []);
+  return r;
+}
+
+const INNER = new THREE.Color(1.0, 0.8, 0.52);
+const OUTER = new THREE.Color(0.42, 0.56, 0.92);
+const KNOT = new THREE.Color(0.95, 0.5, 0.66); // star-forming knots along the arms
+const DUST = new THREE.Color(0.1, 0.08, 0.07);
+
+type Layer = "stars" | "gas" | "dust";
+
+function galaxy(n: number, layer: Layer, seed: number) {
+  const r = rand(seed);
+  const arms = 4;
+  const radius = new Float32Array(n);
+  const angle = new Float32Array(n);
+  const jitter = new Float32Array(n * 3);
+  const size = new Float32Array(n);
+  const color = new Float32Array(n * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < n; i++) {
+    const bulge = layer === "stars" && r() < 0.16;
+    const rr = bulge ? Math.pow(r(), 2.2) * 0.22 : layer === "stars" ? Math.pow(r(), 1.35) : 0.12 + Math.pow(r(), 1.1) * 0.85;
+    const arm = (i % arms) / arms;
+    radius[i] = rr;
+    // dust sits on the inner (trailing) edge of each arm
+    const lag = layer === "dust" ? -0.22 : 0;
+    angle[i] = arm * Math.PI * 2 + rr * 5.2 + lag + (r() - 0.5) * (bulge ? 6.3 : layer === "stars" ? 0.35 : 0.25);
+    const spread = layer === "stars" ? 1 : 0.6;
+    const s = () => Math.pow(r(), 3) * (r() < 0.5 ? 1 : -1) * spread;
+    jitter.set([s(), s() * (bulge ? 0.9 : 0.25), s()], i * 3);
+    c.copy(INNER).lerp(OUTER, Math.min(1, rr * 1.25));
+    const pick = r();
+    if (layer === "stars") {
+      if (!bulge && pick < 0.02 && rr > 0.25) c.copy(KNOT);
+      // most stars faint, a few bright: what makes it read as stars and not sand
+      c.multiplyScalar(pick > 0.97 ? 1.2 : 0.22 + Math.pow(r(), 2) * 0.55);
+      size[i] = pick > 0.97 ? 1.9 : 0.45 + r() * 0.7;
+    } else if (layer === "gas") {
+      if (pick < 0.12 && rr > 0.3) c.copy(KNOT);
+      size[i] = 5 + r() * 8;
+    } else {
+      c.copy(DUST);
+      size[i] = 4 + r() * 6;
+    }
+    color.set([c.r, c.g, c.b], i * 3);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+  g.setAttribute("aRadius", new THREE.BufferAttribute(radius, 1));
+  g.setAttribute("aAngle", new THREE.BufferAttribute(angle, 1));
+  g.setAttribute("aJitter", new THREE.BufferAttribute(jitter, 3));
+  g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
+  g.setAttribute("aColor", new THREE.BufferAttribute(color, 3));
+  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 50); // positions are made in the shader
+  return g;
+}
+
+function Scene({ input, pulse, reduced, small, pointerIn }: { input: StarInput; pulse: number; reduced: boolean; small: boolean; pointerIn: React.RefObject<boolean> }) {
+  const { size } = useThree();
+  const px = Math.max(1.2, size.height * 0.0042);
+  const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6);
+
+  const u = useMemo(
+    () => ({
+      uTime: { value: 0 },
+      uPx: { value: px },
+      uReach: { value: 2.0 },
+      uUnfold: { value: 0 },
+      uEnergy: { value: 0 },
+      uMouse: { value: new THREE.Vector3(99, 0, 99) },
+      uMouseOn: { value: 0 },
+      uWave: { value: -1 },
+      uWaveSpeed: { value: WAVE_SPEED * UNIT },
+      uCoreColor: { value: new THREE.Color() },
+    }),
+    // one set shared by every material; values are updated below and each frame
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const mats = useMemo(() => {
+    const add = { transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending };
+    return {
+      galaxy: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: DOT_FS, ...add }),
+      gas: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: GAS_FS, ...add }),
+      dust: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: DUST_FS, transparent: true, depthWrite: false, depthTest: false }),
+      sky: new THREE.ShaderMaterial({ uniforms: u, vertexShader: SKY_VS, fragmentShader: DOT_FS, ...add }),
+      core: new THREE.ShaderMaterial({ uniforms: u, vertexShader: CORE_VS, fragmentShader: CORE_FS, ...add }),
+    };
+  }, [u]);
+  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
   useEffect(() => {
-    live.current = { ...live.current, ...input };
-  }, [input]);
-  useEffect(() => {
-    live.current.waveAt = performance.now();
-  }, [pulse]);
+    u.uPx.value = px;
+    // gold on a gain, silver on a loss
+    u.uCoreColor.value.set(input.pnlPct >= 0 ? "#ffd9a3" : "#dfe7f5");
+  }, [u, px, input.pnlPct]);
 
-  useEffect(() => {
-    const el = canvas.current;
-    if (!el) return;
-    const gl = el.getContext("webgl", { antialias: false, premultipliedAlpha: false });
-    if (!gl) return;
-    const shader = (type: number, src: string) => {
-      const s = gl.createShader(type)!;
-      gl.shaderSource(s, src);
-      gl.compileShader(s);
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error(gl.getShaderInfoLog(s));
-      return s;
-    };
-    const prog = gl.createProgram()!;
-    gl.attachShader(prog, shader(gl.VERTEX_SHADER, VERT));
-    gl.attachShader(prog, shader(gl.FRAGMENT_SHADER, FRAG));
-    gl.linkProgram(prog);
-    gl.useProgram(prog);
-    const buf = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, buf);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
-    const loc = gl.getAttribLocation(prog, "a");
-    gl.enableVertexAttribArray(loc);
-    gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
-    const U = (n: string) => gl.getUniformLocation(prog, n);
-    const u = { res: U("uRes"), time: U("uTime"), energy: U("uEnergy"), sign: U("uSign"), core: U("uCore"), mouse: U("uMouse"), wave: U("uWave"), budget: U("uBudget") };
-
-    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-    // a soft cloud does not need every device pixel: draw at most 1.25 per CSS pixel, scaled up
-    const fit = () => {
-      const scale = Math.min(window.devicePixelRatio || 1, 1.25);
-      el.width = Math.max(1, Math.round(el.clientWidth * scale));
-      el.height = Math.max(1, Math.round(el.clientHeight * scale));
-      gl.viewport(0, 0, el.width, el.height);
-    };
-    fit();
-    const ro = new ResizeObserver(fit);
-    ro.observe(el);
-
-    const mouse = { x: 0, y: 0, tx: 0, ty: 0 };
-    const onMove = (e: PointerEvent) => {
-      const r = el.getBoundingClientRect();
-      mouse.tx = ((e.clientX - r.left) / r.width - 0.5) * 2;
-      mouse.ty = -((e.clientY - r.top) / r.height - 0.5) * 2;
-    };
-    el.addEventListener("pointermove", onMove);
-
-    let visible = true;
-    const io = new IntersectionObserver(([e]) => (visible = e.isIntersecting));
-    io.observe(el);
-
-    const born = performance.now();
-    let raf = 0;
-    let last = 0;
-    const draw = (now: number) => {
-      raf = requestAnimationFrame(draw);
-      if (!visible || now - last < 1000 / 40) return; // 40 fps is plenty for drifting gas
-      last = now;
-      const s = live.current;
-      const energy = Math.pow(Math.min(1, Math.abs(s.pnlPct) / 0.06), 0.6);
-      // the cloud swells from nothing to today's size while the number counts up
-      const rise = reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (now - born) / 2200), 3);
-      mouse.x += (mouse.tx - mouse.x) * 0.05;
-      mouse.y += (mouse.ty - mouse.y) * 0.05;
-      gl.uniform2f(u.res, el.width, el.height);
-      gl.uniform1f(u.time, reduced ? 20 : 20 + (now - born) / 1000);
-      gl.uniform1f(u.energy, energy * rise);
-      gl.uniform1f(u.sign, s.pnlPct >= 0 ? 1 : -1);
-      gl.uniform2f(u.core, CORE.x, CORE.y);
-      gl.uniform2f(u.mouse, mouse.x, mouse.y);
-      gl.uniform1f(u.wave, reduced ? -1 : (now - s.waveAt) / 1000);
-      gl.uniform1f(u.budget, s.budgetLeft);
-      gl.drawArrays(gl.TRIANGLES, 0, 3);
-    };
-    if (reduced) {
-      // one still frame
-      requestAnimationFrame((now) => {
-        last = -1e9;
-        draw(now);
-        cancelAnimationFrame(raf);
-      });
-    } else raf = requestAnimationFrame(draw);
-
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-      io.disconnect();
-      el.removeEventListener("pointermove", onMove);
-      gl.getExtension("WEBGL_lose_context")?.loseContext();
-    };
+  const stars = useMemo(() => galaxy(small ? 20000 : 50000, "stars", 7), [small]);
+  const gas = useMemo(() => galaxy(small ? 3000 : 7000, "gas", 11), [small]);
+  const dust = useMemo(() => galaxy(small ? 2500 : 6000, "dust", 13), [small]);
+  const sky = useMemo(() => {
+    const n = small ? 600 : 1500;
+    const r = rand(3);
+    const pos = new Float32Array(n * 3);
+    const seed = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      pos.set([(r() - 0.5) * 40, (r() - 0.5) * 24, -8 - r() * 10], i * 3);
+      seed[i] = Math.pow(r(), 1.6);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    g.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
+    return g;
+  }, [small]);
+  const corePoint = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 3));
+    return g;
   }, []);
 
+  const energyRef = useRef(energy);
+  useEffect(() => {
+    energyRef.current = energy;
+  }, [energy]);
+  const waveAt = useRef<number | null>(null);
+  const clock = useRef(0);
+  useEffect(() => {
+    if (pulse) waveAt.current = clock.current;
+  }, [pulse]);
+
+  const group = useRef<THREE.Group>(null);
+  const ringGroup = useRef<THREE.Group>(null);
+  const plane = useMemo(() => new THREE.Plane(), []);
+  const hit = useMemo(() => new THREE.Vector3(), []);
+  const born = useRef<number | null>(null);
+  useFrame((state) => {
+    const time = reduced ? 20 : state.clock.elapsedTime;
+    clock.current = time;
+    if (born.current === null) born.current = time;
+    // unfold out of the core while the number counts up
+    const unfold = reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (time - born.current) / 2.2), 3);
+    const e = energyRef.current;
+    u.uTime.value = time;
+    u.uUnfold.value = unfold;
+    u.uEnergy.value = e;
+    u.uReach.value = 1.3 + 0.85 * e;
+    if (ringGroup.current) ringGroup.current.scale.setScalar(u.uReach.value * 1.22 * unfold + 0.001);
+    u.uWave.value = waveAt.current === null || reduced ? -1 : time - waveAt.current;
+    // where the pointer meets the galaxy's plane, in the galaxy's own frame
+    const g = group.current;
+    if (g && pointerIn.current && !reduced) {
+      const normal = new THREE.Vector3(0, 1, 0).applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
+      plane.setFromNormalAndCoplanarPoint(normal, g.getWorldPosition(new THREE.Vector3()));
+      state.raycaster.setFromCamera(state.pointer, state.camera);
+      if (state.raycaster.ray.intersectPlane(plane, hit)) {
+        u.uMouse.value.copy(g.worldToLocal(hit.clone()));
+        u.uMouseOn.value += (1 - u.uMouseOn.value) * 0.12;
+      }
+    } else u.uMouseOn.value *= 0.9;
+  });
+
+  const budget = useMemo(() => {
+    const R = 1; // scaled each frame to sit just outside the arms
+    const pts = (from: number, to: number) =>
+      Array.from({ length: 161 }, (_, i) => {
+        const a = (from + (to - from) * (i / 160)) * Math.PI * 2;
+        return new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R);
+      });
+    return { all: pts(0, 1), left: input.budgetLeft > 0.002 ? pts(1 - input.budgetLeft, 1) : null };
+  }, [input.budgetLeft]);
+
   return (
-    <canvas
-      ref={canvas}
-      className="absolute inset-0 h-full w-full"
-      aria-label={t("心宿二星云：心宿二吹开的空腔里是发蓝光的气体，四周的尘埃壁被照亮的边缘，赚钱时是金色，亏钱时是银蓝色。空腔的大小和亮度是今天的涨跌幅，星外的细环亮着的弧是今天还剩的亏损额度。点一下，星会放出一圈光波。")}
-    />
+    <>
+      <points geometry={sky} material={mats.sky} />
+      <group ref={group} position={CENTER} rotation={TILT}>
+        <points geometry={gas} material={mats.gas} renderOrder={1} />
+        <points geometry={stars} material={mats.galaxy} renderOrder={2} />
+        <points geometry={dust} material={mats.dust} renderOrder={3} />
+        <points geometry={corePoint} material={mats.core} renderOrder={4} />
+        <group ref={ringGroup}>
+          <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.05} />
+          {budget.left && <Line points={budget.left} color="#F2F2EE" lineWidth={1.1} transparent opacity={0.22} />}
+        </group>
+      </group>
+    </>
+  );
+}
+
+/** pulse: bump it to send a shock wave out from the core. */
+export default function AntaresStar({ input, pulse }: { input: StarInput; pulse: number }) {
+  const reduced = useReducedMotion();
+  const box = useRef<HTMLDivElement>(null);
+  const pointerIn = useRef(false);
+  const [visible, setVisible] = useState(true);
+  const [small, setSmall] = useState(false);
+  useEffect(() => {
+    setSmall(window.innerWidth < 768);
+    const io = new IntersectionObserver(([e]) => setVisible(e.isIntersecting));
+    if (box.current) io.observe(box.current);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <div ref={box} className="absolute inset-0" onPointerEnter={() => (pointerIn.current = true)} onPointerLeave={() => (pointerIn.current = false)}>
+      <Canvas
+        frameloop={visible ? "always" : "never"}
+        camera={{ position: [0, 0, CAM_Z], fov: FOV, near: 0.1, far: 100 }}
+        dpr={[1, 1.5]}
+        gl={{ antialias: false, alpha: true, powerPreference: "high-performance" }}
+        aria-label={t("心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白，星系平面上的细环亮着的弧是今天还剩的亏损额度。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。")}
+      >
+        <Scene input={input} pulse={pulse} reduced={reduced} small={small} pointerIn={pointerIn} />
+        <OrbitControls
+          enablePan={false}
+          enableZoom={false}
+          enableDamping
+          dampingFactor={0.06}
+          rotateSpeed={0.5}
+          minPolarAngle={Math.PI * 0.32}
+          maxPolarAngle={Math.PI * 0.68}
+          minAzimuthAngle={-0.6}
+          maxAzimuthAngle={0.6}
+        />
+        <EffectComposer multisampling={0}>
+          <Bloom mipmapBlur intensity={0.75} luminanceThreshold={0.35} luminanceSmoothing={0.4} radius={0.7} />
+          <Vignette eskil={false} offset={0.3} darkness={0.65} />
+        </EffectComposer>
+      </Canvas>
+    </div>
   );
 }

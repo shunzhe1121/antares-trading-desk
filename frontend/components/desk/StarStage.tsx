@@ -7,8 +7,8 @@ import AntaresStar, { CORE, WAVE_SPEED } from "./AntaresStar";
 import { type Limits, pctText, signedYuan, yuan } from "./data";
 import { t } from "@/lib/i18n";
 
-/** The Antares nebula (components/desk/AntaresStar.tsx) with today's figure set in the dark lower left.
- *  The figure counts up while the cloud swells; then a wave of light leaves the star, and a sheen runs
+/** The Antares galaxy (components/desk/AntaresStar.tsx) with today's figure set in the dark lower left.
+ *  The figure counts up while the galaxy unfolds; then a shock wave leaves the core, and a sheen runs
  *  across the figure at the moment the wave reaches it. Every click sends another wave. The figure is
  *  lit from the star's side: its gradient brightens towards where the star is. */
 export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; pnlPct: number | null | undefined; net: number; limits: Limits }) {
@@ -49,6 +49,7 @@ export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; p
   const [pulse, setPulse] = useState(0);
   const [sheen, setSheen] = useState(0);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const down = useRef({ x: 0, y: 0 });
   const sendWave = useCallback(() => {
     setPulse((p) => p + 1);
     const travel = Math.hypot(toStar.dx, toStar.dy) / WAVE_SPEED;
@@ -78,7 +79,15 @@ export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; p
   const text = signedYuan(Math.round(shown * 100) / 100);
   const lit = `color-mix(in oklab, ${money} 45%, #fff6ea)`;
   return (
-    <div ref={box} className="relative h-full cursor-pointer overflow-hidden" onClick={() => !reduced && sendWave()}>
+    <div
+      ref={box}
+      className="relative h-full cursor-pointer overflow-hidden"
+      onPointerDown={(e) => (down.current = { x: e.clientX, y: e.clientY })}
+      onClick={(e) => {
+        // a drag that turns the galaxy is not a click
+        if (!reduced && Math.hypot(e.clientX - down.current.x, e.clientY - down.current.y) < 6) sendWave();
+      }}
+    >
       <AntaresStar input={{ pnlPct: pnlPct ?? 0, budgetLeft: 1 - used }} pulse={pulse} />
       {/* a soft shade so the figure reads over bright gas */}
       <div className="pointer-events-none absolute bottom-0 left-0 h-[55%] w-[60%] bg-[radial-gradient(ellipse_at_15%_85%,rgba(0,0,0,.6)_0%,rgba(0,0,0,.25)_45%,transparent_72%)]" />
