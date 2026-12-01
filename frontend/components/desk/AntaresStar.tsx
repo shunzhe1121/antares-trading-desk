@@ -1,114 +1,193 @@
 "use client";
 
-/* The desk's emblem: a galaxy of glowing particles with Antares at its heart, in three.js.
-   What it shows is the account:
-   - how far the arms reach and how bright they are: today's move;
-   - the warmth of the core: gold on a gain, silver on a loss;
-   - the hairline ring in the galaxy's plane: today's loss budget, the lit arc is what is left.
-   It unfolds out of the core while the number counts up. Drag to turn it; the pointer pushes the stars
-   aside as it passes; every pulse (StarStage sends one when the count ends and on each click) sends a
-   shock wave out through the arms, and StarStage times the number's sheen to its arrival using coreAt and
-   WAVE_SPEED. Particles are moved in the vertex shader, so the CPU does almost nothing per frame.
+/* Antares (心宿二), the desk's emblem, as a living star. What it shows is still the account:
+   - size: net assets (log scale), so it grows slowly with the account;
+   - surface activity and brightness: how big today's move is;
+   - the stellar wind: a share of its particles carries today's P&L colour, more of them the bigger the day;
+   - the dust disc: tilted by leverage, flat when there is none;
+   - the thin ring facing you: today's loss budget, the lit arc is what is left.
+   Drag to turn it; each pulse from StarStage (when the count ends and on every click) sets off a flare.
+   Everything stands still with "reduce motion".
 
    Materials are built in useMemo around one uniforms object and passed with material={}: written as
-   JSX, `uniforms` is copied into each material and per-frame updates never reach the shaders. */
-import { Line, OrbitControls } from "@react-three/drei";
+   JSX, `uniforms` is copied into each material and the updates never reach the shaders. That was why
+   this star once always looked the same, at full brightness, whatever the day. */
+import { Billboard, Line, OrbitControls } from "@react-three/drei";
 import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { Bloom, EffectComposer, Vignette } from "@react-three/postprocessing";
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as THREE from "three";
 import { t } from "@/lib/i18n";
 
-export type StarInput = { pnlPct: number; budgetLeft: number };
+export type StarInput = { pnlPct: number; net: number; leverage: number; budgetLeft: number; money: string };
 
-/** Where the core appears for a canvas of this width / height, in units of the canvas height from its
- *  centre (x to the right, y up): right of centre, further right on wide screens, leaving the left
- *  side to the figure. */
-export const coreAt = (aspect: number) => ({ x: Math.min(0.55, Math.max(0.2, aspect * 0.5 - 0.75)), y: 0.02 });
-/** How fast the shock wave spreads, in canvas heights per second. */
-export const WAVE_SPEED = 0.55;
+/* ---------------------------------------------------------------- shared GLSL */
 
-const CAM_Z = 7;
-const FOV = 40;
-const UNIT = 2 * CAM_Z * Math.tan(((FOV / 2) * Math.PI) / 180); // world units per canvas height at z = 0
-const TILT = new THREE.Euler(0.95, 0, 0.28); // the galaxy seen at a slant
+// 3D simplex noise (Ashima Arts / Stefan Gustavson, MIT)
+const NOISE = /* glsl */ `
+vec3 mod289(vec3 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 mod289(vec4 x){return x-floor(x*(1.0/289.0))*289.0;}
+vec4 permute(vec4 x){return mod289(((x*34.0)+1.0)*x);}
+vec4 taylorInvSqrt(vec4 r){return 1.79284291400159-0.85373472095314*r;}
+float snoise(vec3 v){
+  const vec2 C=vec2(1.0/6.0,1.0/3.0); const vec4 D=vec4(0.0,0.5,1.0,2.0);
+  vec3 i=floor(v+dot(v,C.yyy)); vec3 x0=v-i+dot(i,C.xxx);
+  vec3 g=step(x0.yzx,x0.xyz); vec3 l=1.0-g; vec3 i1=min(g.xyz,l.zxy); vec3 i2=max(g.xyz,l.zxy);
+  vec3 x1=x0-i1+C.xxx; vec3 x2=x0-i2+C.yyy; vec3 x3=x0-D.yyy;
+  i=mod289(i);
+  vec4 p=permute(permute(permute(i.z+vec4(0.0,i1.z,i2.z,1.0))+i.y+vec4(0.0,i1.y,i2.y,1.0))+i.x+vec4(0.0,i1.x,i2.x,1.0));
+  float n_=0.142857142857; vec3 ns=n_*D.wyz-D.xzx;
+  vec4 j=p-49.0*floor(p*ns.z*ns.z); vec4 x_=floor(j*ns.z); vec4 y_=floor(j-7.0*x_);
+  vec4 x=x_*ns.x+ns.yyyy; vec4 y=y_*ns.x+ns.yyyy; vec4 h=1.0-abs(x)-abs(y);
+  vec4 b0=vec4(x.xy,y.xy); vec4 b1=vec4(x.zw,y.zw);
+  vec4 s0=floor(b0)*2.0+1.0; vec4 s1=floor(b1)*2.0+1.0; vec4 sh=-step(h,vec4(0.0));
+  vec4 a0=b0.xzyw+s0.xzyw*sh.xxyy; vec4 a1=b1.xzyw+s1.xzyw*sh.zzww;
+  vec3 p0=vec3(a0.xy,h.x); vec3 p1=vec3(a0.zw,h.y); vec3 p2=vec3(a1.xy,h.z); vec3 p3=vec3(a1.zw,h.w);
+  vec4 norm=taylorInvSqrt(vec4(dot(p0,p0),dot(p1,p1),dot(p2,p2),dot(p3,p3)));
+  p0*=norm.x; p1*=norm.y; p2*=norm.z; p3*=norm.w;
+  vec4 m=max(0.6-vec4(dot(x0,x0),dot(x1,x1),dot(x2,x2),dot(x3,x3)),0.0); m=m*m;
+  return 42.0*dot(m*m,vec4(dot(p0,x0),dot(p1,x1),dot(p2,x2),dot(p3,x3)));
+}
+float fbm(vec3 p){float a=0.5,s=0.0;for(int i=0;i<5;i++){s+=a*snoise(p);p=p*2.03+vec3(1.7,9.2,4.1);a*=0.5;}return s;}
+`;
 
-/* ---------------------------------------------------------------- GLSL */
+/* ---------------------------------------------------------------- photosphere */
 
-const GALAXY_VS = /* glsl */ `
-uniform float uTime; uniform float uPx; uniform float uReach; uniform float uUnfold; uniform float uEnergy;
-uniform vec3 uMouse; uniform float uMouseOn; uniform float uWave; uniform float uWaveSpeed;
-attribute float aRadius; attribute float aAngle; attribute vec3 aJitter; attribute float aSize; attribute vec3 aColor;
-varying vec3 vColor; varying float vAlpha;
+const SURFACE_VS = /* glsl */ `
+uniform float uTime; uniform float uEnergy;
+varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vViewW;
+${NOISE}
 void main(){
-  float r = aRadius * uReach * uUnfold;
-  // the whole galaxy turns, the inner parts a little faster
-  float ang = aAngle + uTime * (0.05 + 0.06 / (0.35 + aRadius));
-  vec3 p = vec3(cos(ang) * r, 0.0, sin(ang) * r) + aJitter * (0.15 + r * 0.32) * uUnfold;
-  vec2 dir = normalize(p.xz + 1e-4);
-  // the pointer pushes stars aside
-  vec2 dm = p.xz - uMouse.xz;
-  float push = exp(-dot(dm, dm) / 0.18) * uMouseOn;
-  p.xz += normalize(dm + 1e-4) * push * 0.45;
-  // the shock wave: a ring running out through the arms, shoving and lighting what it passes
-  float ring = uWave * uWaveSpeed;
-  float band = exp(-pow((length(p.xz) - ring) / 0.22, 2.0)) * exp(-uWave * 0.7) * step(0.0, uWave);
-  p.xz += dir * band * 0.3;
-  p.y += band * 0.08 * sin(aAngle * 7.0);
-  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  vLocal = normalize(position);
+  // the surface breathes: low, slow swells, stronger on an active day
+  float swell = snoise(vLocal*1.6 + vec3(0.0, uTime*0.05, 0.0)) * (0.012 + 0.02*uEnergy);
+  vec3 p = position * (1.0 + swell);
+  vec4 w = modelMatrix * vec4(p, 1.0);
+  vNormalW = normalize(mat3(modelMatrix) * normal);
+  vViewW = normalize(cameraPosition - w.xyz);
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+
+const SURFACE_FS = /* glsl */ `
+uniform float uTime; uniform float uEnergy; uniform float uFlare;
+varying vec3 vLocal; varying vec3 vNormalW; varying vec3 vViewW;
+${NOISE}
+void main(){
+  vec3 p = vLocal;
+  float t = uTime * (0.035 + 0.04*uEnergy);
+  // large convection currents, warped so they swirl instead of drifting
+  vec3 q = p*1.7 + vec3(0.0, t, t*0.6);
+  float warp = fbm(q*1.2);
+  float conv = fbm(q + warp*1.6);
+  // granulation: bright cell centres, dark lanes between them
+  float lanes = abs(snoise(p*16.0 + vec3(t*3.0, -t*2.0, t)));
+  float gran = smoothstep(0.02, 0.32, lanes);
+  // a few slow dark spots
+  float spots = smoothstep(0.55, 0.72, fbm(p*2.4 + vec3(4.0, t*0.25, 1.0)));
+  float heat = clamp(0.5 + 0.55*conv, 0.0, 1.0) * mix(0.7, 1.0, gran) * (1.0 - 0.6*spots);
+  vec3 ember = vec3(0.62, 0.52, 0.44);
+  vec3 white = vec3(1.0, 0.985, 0.96);
+  vec3 col = mix(ember, white, heat);
+  // limb darkening, warmer and dimmer at the edge like a real star
+  float mu = clamp(dot(vNormalW, vViewW), 0.0, 1.0);
+  col *= mix(vec3(0.62, 0.5, 0.42), vec3(1.0), pow(mu, 0.6)) * pow(mu, 0.32);
+  // kept below white so the granulation reads; only hot cells and flares reach the bloom
+  // well below white on a quiet day, so the granulation reads and only flares reach the bloom
+  col *= (0.48 + 0.42*uEnergy + 1.2*uFlare) * mix(0.75, 1.25, pow(mu, 1.4));
+  gl_FragColor = vec4(col, 1.0);
+}`;
+
+/* ---------------------------------------------------------------- corona (a camera-facing sheet) */
+
+const CORONA_FS = /* glsl */ `
+uniform float uTime; uniform float uEnergy; uniform float uFlare; uniform float uR;
+varying vec2 vUv;
+${NOISE}
+void main(){
+  vec2 c = (vUv - 0.5) * 2.0;         // -1..1 across the sheet
+  float r = length(c) * 4.0;           // in star radii: the sheet is 8 radii wide
+  if (r < 0.98) discard;
+  float a = atan(c.y, c.x);
+  float t = uTime * 0.05;
+  // streamers: angular noise stretched outwards
+  float rays = fbm(vec3(cos(a)*2.2, sin(a)*2.2, r*0.55 - t*2.0));
+  float fine = snoise(vec3(cos(a)*9.0, sin(a)*9.0, r*1.4 - t*5.0));
+  float fall = exp(-(r - 1.0) * (2.6 - 0.9*uEnergy - 0.8*uFlare));
+  float glow = fall * (0.55 + 0.55*rays + 0.18*fine) + exp(-(r - 1.0)*9.0)*0.9;
+  glow *= 0.32 + 0.6*uEnergy + 1.3*uFlare;
+  vec3 col = mix(vec3(1.0, 0.93, 0.86), vec3(1.0), clamp(fall*1.3, 0.0, 1.0));
+  gl_FragColor = vec4(col * glow, glow);
+}`;
+
+const SHEET_VS = /* glsl */ `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
+
+/* ---------------------------------------------------------------- particles */
+
+const WIND_VS = /* glsl */ `
+uniform float uTime; uniform float uR; uniform float uEnergy; uniform float uFlare; uniform float uPx;
+attribute vec3 aDir; attribute float aSpeed; attribute float aPhase; attribute float aTone;
+varying float vAlpha; varying float vTone;
+void main(){
+  float life = fract(aPhase + uTime * aSpeed * (0.6 + 0.8*uEnergy + 2.0*uFlare));
+  float d = uR * (1.02 + life * 3.2);
+  // bend with the star's spin, more the further out
+  float twist = life * 0.9;
+  vec3 dir = aDir;
+  float c = cos(twist), s = sin(twist);
+  dir = vec3(dir.x*c - dir.z*s, dir.y, dir.x*s + dir.z*c);
+  vec4 mv = modelViewMatrix * vec4(dir * d, 1.0);
   gl_Position = projectionMatrix * mv;
-  vColor = aColor * (1.0 + band * 2.2 + push * 0.8);
-  vAlpha = (0.55 + 0.6 * uEnergy) * smoothstep(0.0, 0.3, uUnfold);
-  gl_PointSize = uPx * aSize * (1.0 + band * 0.8) * (6.0 / -mv.z);
+  vAlpha = smoothstep(0.0, 0.08, life) * (1.0 - life) * (0.55 + 0.45*uEnergy);
+  vTone = aTone;
+  gl_PointSize = uPx * (1.0 + aTone*0.6) * (1.6 - life) / -mv.z;
 }`;
 
 const DOT_FS = /* glsl */ `
-varying vec3 vColor; varying float vAlpha;
+uniform vec3 uMoney; varying float vAlpha; varying float vTone;
 void main(){
-  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
+  vec2 c = gl_PointCoord - 0.5; float d = dot(c,c);
   if (d > 0.25) discard;
-  gl_FragColor = vec4(vColor * exp(-d * 18.0) * vAlpha, 1.0);
+  float soft = exp(-d * 14.0);
+  vec3 col = mix(vec3(1.0, 0.98, 0.95), uMoney * 1.6, vTone);
+  gl_FragColor = vec4(col * soft, soft * vAlpha);
 }`;
 
-// soft glow of gas along the arms: big, faint sprites that merge into bands
-const GAS_FS = /* glsl */ `
-varying vec3 vColor; varying float vAlpha;
+const DISC_VS = /* glsl */ `
+uniform float uTime; uniform float uPx;
+attribute float aRadius; attribute float aAngle; attribute float aLift; attribute float aBright;
+varying float vAlpha; varying float vTone;
 void main(){
-  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
-  if (d > 0.25) discard;
-  gl_FragColor = vec4(vColor * exp(-d * 16.0) * vAlpha * 0.06, 1.0);
+  float w = 0.55 / pow(aRadius, 1.5);              // Kepler: inner dust runs faster
+  float a = aAngle + uTime * w;
+  vec3 p = vec3(cos(a)*aRadius, aLift, sin(a)*aRadius);
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mv;
+  vAlpha = aBright; vTone = 0.0;
+  gl_PointSize = uPx * (0.6 + aBright) / -mv.z;
 }`;
 
-// dust lanes: dark, normally blended sprites that dim the stars behind them
-const DUST_FS = /* glsl */ `
-varying vec3 vColor; varying float vAlpha;
+const LOOP_VS = /* glsl */ `
+uniform float uTime; uniform float uPx; uniform float uFlare;
+attribute vec3 aA; attribute vec3 aC; attribute vec3 aB; attribute float aPhase; attribute float aSpeed;
+varying float vAlpha; varying float vTone;
 void main(){
-  vec2 c = gl_PointCoord - 0.5; float d = dot(c, c);
-  if (d > 0.25) discard;
-  gl_FragColor = vec4(vec3(0.018, 0.012, 0.01), exp(-d * 14.0) * 0.28 * min(1.0, vAlpha * 1.4));
+  float k = fract(aPhase + uTime * aSpeed * (1.0 + 3.0*uFlare));
+  vec3 p = mix(mix(aA, aC, k), mix(aC, aB, k), k);  // along a magnetic loop
+  vec4 mv = modelViewMatrix * vec4(p, 1.0);
+  gl_Position = projectionMatrix * mv;
+  vAlpha = sin(k * 3.14159) * 0.9; vTone = 0.0;
+  gl_PointSize = uPx * 1.3 / -mv.z;
 }`;
 
 const SKY_VS = /* glsl */ `
-uniform float uTime; uniform float uPx; attribute float aSeed; varying vec3 vColor; varying float vAlpha;
+uniform float uTime; uniform float uPx; attribute float aSeed; varying float vAlpha; varying float vTone;
 void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0);
   gl_Position = projectionMatrix * mv;
-  vColor = mix(vec3(0.7, 0.8, 1.0), vec3(1.0, 0.9, 0.78), aSeed);
-  vAlpha = 0.25 + 0.5 * (0.5 + 0.5 * sin(uTime * (0.6 + aSeed * 1.4) + aSeed * 50.0)) * aSeed;
-  gl_PointSize = uPx * (0.5 + aSeed * 0.9);
+  vAlpha = 0.25 + 0.6 * (0.5 + 0.5*sin(uTime*(0.6 + aSeed*1.7) + aSeed*40.0)) * aSeed;
+  vTone = 0.0;
+  gl_PointSize = uPx * (0.35 + aSeed*0.9) / -mv.z;
 }`;
-
-// the core: a hot point with a halo and four diffraction spikes, flaring with each wave
-const CORE_FS = /* glsl */ `
-uniform vec3 uCoreColor; uniform float uWave; uniform float uEnergy; uniform float uUnfold;
-void main(){
-  vec2 c = gl_PointCoord - 0.5; float d = length(c);
-  float flash = 1.0 + 2.0 * exp(-max(uWave, 0.0) * 3.0) * step(0.0, uWave);
-  float core = exp(-d*d*700.0)*2.4 + exp(-d*d*90.0)*0.55 + exp(-d*d*14.0)*0.16;
-  float spikes = (exp(-abs(c.x)*170.0) * exp(-abs(c.y)*5.0) + exp(-abs(c.y)*170.0) * exp(-abs(c.x)*5.0)) * 0.75;
-  gl_FragColor = vec4(uCoreColor * (core + spikes) * (0.6 + 0.5*uEnergy) * flash * uUnfold, 1.0);
-}`;
-const CORE_VS = /* glsl */ `uniform float uPx; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_PointSize = uPx * 56.0; }`;
 
 /* ---------------------------------------------------------------- the scene */
 
@@ -117,204 +196,274 @@ const rand = (seed: number) => () => {
   return (seed - 1) / 2147483646;
 };
 
+function randomDir(r: () => number) {
+  const u = r() * 2 - 1;
+  const th = r() * Math.PI * 2;
+  const s = Math.sqrt(1 - u * u);
+  return new THREE.Vector3(s * Math.cos(th), u, s * Math.sin(th));
+}
+
 function useReducedMotion() {
   const [r, setR] = useState(false);
   useEffect(() => setR(window.matchMedia("(prefers-reduced-motion: reduce)").matches), []);
   return r;
 }
 
-const INNER = new THREE.Color(1.0, 0.8, 0.52);
-const OUTER = new THREE.Color(0.42, 0.56, 0.92);
-const KNOT = new THREE.Color(0.95, 0.5, 0.66); // star-forming knots along the arms
-const DUST = new THREE.Color(0.1, 0.08, 0.07);
-
-type Layer = "stars" | "gas" | "dust";
-
-function galaxy(n: number, layer: Layer, seed: number) {
-  const r = rand(seed);
-  const arms = 4;
-  const radius = new Float32Array(n);
-  const angle = new Float32Array(n);
-  const jitter = new Float32Array(n * 3);
-  const size = new Float32Array(n);
-  const color = new Float32Array(n * 3);
-  const c = new THREE.Color();
-  for (let i = 0; i < n; i++) {
-    // the arms start outside a round bulge, so the centre is one smooth glow and not a cross
-    const bulge = layer === "stars" && r() < 0.2;
-    const rr = bulge ? Math.pow(r(), 1.8) * 0.2 : layer === "stars" ? 0.12 + Math.pow(r(), 1.35) * 0.88 : (layer === "dust" ? 0.3 : 0.24) + Math.pow(r(), 1.1) * (layer === "dust" ? 0.7 : 0.76);
-    const arm = (i % arms) / arms;
-    radius[i] = rr;
-    // dust sits on the inner (trailing) edge of each arm
-    const lag = layer === "dust" ? -0.22 : 0;
-    angle[i] = arm * Math.PI * 2 + rr * 5.2 + lag + (r() - 0.5) * (bulge ? 6.3 : layer === "stars" ? 0.35 : 0.25);
-    const spread = layer === "stars" ? 1 : 0.6;
-    const s = () => Math.pow(r(), 3) * (r() < 0.5 ? 1 : -1) * spread;
-    jitter.set(bulge ? [(r() - 0.5) * 0.5, (r() - 0.5) * 0.3, (r() - 0.5) * 0.5] : [s(), s() * 0.25, s()], i * 3);
-    c.copy(INNER).lerp(OUTER, Math.min(1, rr * 1.25));
-    const pick = r();
-    if (layer === "stars") {
-      if (!bulge && pick < 0.02 && rr > 0.25) c.copy(KNOT);
-      // most stars faint, a few bright: what makes it read as stars and not sand
-      c.multiplyScalar((pick > 0.97 ? 1.2 : 0.22 + Math.pow(r(), 2) * 0.55) * (bulge ? 0.55 : 1));
-      size[i] = pick > 0.97 ? 1.9 : 0.45 + r() * 0.7;
-    } else if (layer === "gas") {
-      if (pick < 0.12 && rr > 0.3) c.copy(KNOT);
-      size[i] = 5 + r() * 8;
-    } else {
-      c.copy(DUST);
-      size[i] = 4 + r() * 6;
-    }
-    color.set([c.r, c.g, c.b], i * 3);
-  }
-  const g = new THREE.BufferGeometry();
-  g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-  g.setAttribute("aRadius", new THREE.BufferAttribute(radius, 1));
-  g.setAttribute("aAngle", new THREE.BufferAttribute(angle, 1));
-  g.setAttribute("aJitter", new THREE.BufferAttribute(jitter, 3));
-  g.setAttribute("aSize", new THREE.BufferAttribute(size, 1));
-  g.setAttribute("aColor", new THREE.BufferAttribute(color, 3));
-  g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 50); // positions are made in the shader
-  return g;
-}
-
-function Scene({ input, pulse, reduced, small, pointerIn }: { input: StarInput; pulse: number; reduced: boolean; small: boolean; pointerIn: React.RefObject<boolean> }) {
+function Scene({ input, pulse, reduced, small }: { input: StarInput; pulse: number; reduced: boolean; small: boolean }) {
+  const R = Math.min(1.3, Math.max(0.75, 0.95 + 0.17 * Math.log10(Math.max(input.net, 1e4) / 3e5)));
+  const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6); // a 6% day is as wild as it gets; small days still differ
+  const tilt = Math.min(0.75, Math.max(0, (input.leverage - 1) * 0.7)); // radians; flat at no leverage
   const { size } = useThree();
-  const at = coreAt(size.width / Math.max(1, size.height));
-  const center = useMemo(() => new THREE.Vector3(at.x * UNIT, at.y * UNIT, 0), [at.x, at.y]);
-  const px = Math.max(1.2, size.height * 0.0042);
-  const energy = Math.pow(Math.min(1, Math.abs(input.pnlPct) / 0.06), 0.6);
+  const px = size.height * 0.028; // point size scale: about 3 px for a dot at the star's distance
 
   const u = useMemo(
     () => ({
       uTime: { value: 0 },
+      uEnergy: { value: energy },
+      uFlare: { value: 0 },
+      uR: { value: R },
       uPx: { value: px },
-      uReach: { value: 2.0 },
-      uUnfold: { value: 0 },
-      uEnergy: { value: 0 },
-      uMouse: { value: new THREE.Vector3(99, 0, 99) },
-      uMouseOn: { value: 0 },
-      uWave: { value: -1 },
-      uWaveSpeed: { value: WAVE_SPEED * UNIT },
-      uCoreColor: { value: new THREE.Color() },
+      uMoney: { value: new THREE.Color(input.money) },
     }),
-    // one set shared by every material; values are updated below and each frame
+    // one set shared by every material; values are updated below
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
   const mats = useMemo(() => {
-    const add = { transparent: true, depthWrite: false, depthTest: false, blending: THREE.AdditiveBlending };
+    const additive = { transparent: true, depthWrite: false, blending: THREE.AdditiveBlending };
+    const m = (vertexShader: string, fragmentShader: string, extra = {}) => new THREE.ShaderMaterial({ uniforms: u, vertexShader, fragmentShader, ...extra });
     return {
-      galaxy: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: DOT_FS, ...add }),
-      gas: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: GAS_FS, ...add }),
-      dust: new THREE.ShaderMaterial({ uniforms: u, vertexShader: GALAXY_VS, fragmentShader: DUST_FS, transparent: true, depthWrite: false, depthTest: false }),
-      sky: new THREE.ShaderMaterial({ uniforms: u, vertexShader: SKY_VS, fragmentShader: DOT_FS, ...add }),
-      core: new THREE.ShaderMaterial({ uniforms: u, vertexShader: CORE_VS, fragmentShader: CORE_FS, ...add }),
+      sky: m(SKY_VS, DOT_FS, additive),
+      disc: m(DISC_VS, DOT_FS, additive),
+      corona: m(SHEET_VS, CORONA_FS, additive),
+      surface: m(SURFACE_VS, SURFACE_FS),
+      loops: m(LOOP_VS, DOT_FS, additive),
+      wind: m(WIND_VS, DOT_FS, additive),
     };
   }, [u]);
-  useEffect(() => () => Object.values(mats).forEach((m) => m.dispose()), [mats]);
+  useEffect(() => () => Object.values(mats).forEach((x) => x.dispose()), [mats]);
+  const energyRef = useRef(energy);
   useEffect(() => {
+    energyRef.current = energy;
+  }, [energy]);
+  useEffect(() => {
+    u.uR.value = R;
     u.uPx.value = px;
-    // gold on a gain, silver on a loss
-    u.uCoreColor.value.set(input.pnlPct >= 0 ? "#ffd9a3" : "#dfe7f5");
-  }, [u, px, input.pnlPct]);
+    u.uMoney.value.set(input.money);
+  }, [u, R, px, input.money]);
 
-  const stars = useMemo(() => galaxy(small ? 20000 : 50000, "stars", 7), [small]);
-  const gas = useMemo(() => galaxy(small ? 3000 : 7000, "gas", 11), [small]);
-  const dust = useMemo(() => galaxy(small ? 2500 : 6000, "dust", 13), [small]);
+  // stellar wind: the bigger the day, the more of it carries the day's colour
+  const wind = useMemo(() => {
+    const n = small ? 900 : 2200;
+    const r = rand(7);
+    const dir = new Float32Array(n * 3);
+    const speed = new Float32Array(n);
+    const phase = new Float32Array(n);
+    const tone = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const d = randomDir(r);
+      dir.set([d.x, d.y, d.z], i * 3);
+      speed[i] = 0.05 + r() * 0.09;
+      phase[i] = r();
+      tone[i] = r();
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    g.setAttribute("aDir", new THREE.BufferAttribute(dir, 3));
+    g.setAttribute("aSpeed", new THREE.BufferAttribute(speed, 1));
+    g.setAttribute("aPhase", new THREE.BufferAttribute(phase, 1));
+    g.setAttribute("aTone", new THREE.BufferAttribute(tone, 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
+    return g;
+  }, [small]);
+  useEffect(() => {
+    // tone is 1 for the share that carries the P&L colour, 0 for the rest
+    const share = Math.min(0.65, 0.08 + energy * 0.6);
+    const a = wind.getAttribute("aTone") as THREE.BufferAttribute;
+    const seeds = rand(11);
+    for (let i = 0; i < a.count; i++) a.setX(i, seeds() < share ? 1 : 0);
+    a.needsUpdate = true;
+  }, [wind, energy]);
+
+  // dust disc in two bands with a gap, Keplerian
+  const disc = useMemo(() => {
+    const n = small ? 2200 : 5200;
+    const r = rand(23);
+    const rad = new Float32Array(n);
+    const ang = new Float32Array(n);
+    const lift = new Float32Array(n);
+    const bright = new Float32Array(n);
+    for (let i = 0; i < n; i++) {
+      const band = r() < 0.62 ? [1.75, 2.45] : [2.75, 3.6];
+      rad[i] = R * (band[0] + Math.pow(r(), 0.8) * (band[1] - band[0]));
+      ang[i] = r() * Math.PI * 2;
+      lift[i] = (r() - 0.5) * 0.06 * rad[i];
+      bright[i] = r() < 0.04 ? 0.9 + r() * 0.6 : 0.12 + r() * 0.35;
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    g.setAttribute("aRadius", new THREE.BufferAttribute(rad, 1));
+    g.setAttribute("aAngle", new THREE.BufferAttribute(ang, 1));
+    g.setAttribute("aLift", new THREE.BufferAttribute(lift, 1));
+    g.setAttribute("aBright", new THREE.BufferAttribute(bright, 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
+    return g;
+  }, [small, R]);
+
+  // magnetic loops on the surface, with plasma running along them
+  const loops = useMemo(() => {
+    const r = rand(41);
+    const arcs: { a: THREE.Vector3; c: THREE.Vector3; b: THREE.Vector3 }[] = [];
+    for (let i = 0; i < 7; i++) {
+      const foot = randomDir(r);
+      const side = randomDir(r).cross(foot).normalize();
+      const span = 0.28 + r() * 0.3;
+      const a = foot.clone().applyAxisAngle(side, -span / 2).multiplyScalar(R * 0.99);
+      const b = foot.clone().applyAxisAngle(side, span / 2).multiplyScalar(R * 0.99);
+      const c = foot.clone().multiplyScalar(R * (1.35 + r() * 0.45));
+      arcs.push({ a, c, b });
+    }
+    const per = small ? 70 : 140;
+    const n = arcs.length * per;
+    const A = new Float32Array(n * 3);
+    const Cc = new Float32Array(n * 3);
+    const B = new Float32Array(n * 3);
+    const ph = new Float32Array(n);
+    const sp = new Float32Array(n);
+    arcs.forEach((arc, j) => {
+      for (let k = 0; k < per; k++) {
+        const i = j * per + k;
+        A.set(arc.a.toArray(), i * 3);
+        Cc.set(arc.c.toArray(), i * 3);
+        B.set(arc.b.toArray(), i * 3);
+        ph[i] = r();
+        sp[i] = (0.08 + r() * 0.12) * (r() < 0.5 ? 1 : -1);
+      }
+    });
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    g.setAttribute("aA", new THREE.BufferAttribute(A, 3));
+    g.setAttribute("aC", new THREE.BufferAttribute(Cc, 3));
+    g.setAttribute("aB", new THREE.BufferAttribute(B, 3));
+    g.setAttribute("aPhase", new THREE.BufferAttribute(ph, 1));
+    g.setAttribute("aSpeed", new THREE.BufferAttribute(sp, 1));
+    g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 10);
+    return { g, arcs };
+  }, [small, R]);
+
   const sky = useMemo(() => {
-    const n = small ? 600 : 1500;
-    const r = rand(3);
+    const n = small ? 700 : 1600;
+    const r = rand(5);
     const pos = new Float32Array(n * 3);
     const seed = new Float32Array(n);
     for (let i = 0; i < n; i++) {
-      pos.set([(r() - 0.5) * 40, (r() - 0.5) * 24, -8 - r() * 10], i * 3);
-      seed[i] = Math.pow(r(), 1.6);
+      const d = randomDir(r).multiplyScalar(30 + r() * 25);
+      pos.set([d.x, d.y, d.z], i * 3);
+      seed[i] = r();
     }
     const g = new THREE.BufferGeometry();
     g.setAttribute("position", new THREE.BufferAttribute(pos, 3));
     g.setAttribute("aSeed", new THREE.BufferAttribute(seed, 1));
     return g;
   }, [small]);
-  const corePoint = useMemo(() => {
-    const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0, 0, 0]), 3));
-    return g;
-  }, []);
 
-  const energyRef = useRef(energy);
-  useEffect(() => {
-    energyRef.current = energy;
-  }, [energy]);
-  const waveAt = useRef<number | null>(null);
-  const clock = useRef(0);
-  useEffect(() => {
-    if (pulse) waveAt.current = clock.current;
-  }, [pulse]);
+  const star = useRef<THREE.Group>(null);
+  const companion = useRef<THREE.Group>(null);
+  const shock = useRef<THREE.Mesh>(null);
+  const hover = useRef(0);
+  const flare = useRef(0);
+  const shockAge = useRef(9);
 
-  const group = useRef<THREE.Group>(null);
-  const ringGroup = useRef<THREE.Group>(null);
-  const plane = useMemo(() => new THREE.Plane(), []);
-  const hit = useMemo(() => new THREE.Vector3(), []);
+  useEffect(() => {
+    if (!pulse || reduced) return;
+    flare.current = 1;
+    shockAge.current = 0;
+  }, [pulse, reduced]);
+
   const born = useRef<number | null>(null);
-  useFrame((state) => {
-    const time = reduced ? 20 : state.clock.elapsedTime;
-    clock.current = time;
-    if (born.current === null) born.current = time;
-    // unfold out of the core while the number counts up
-    const unfold = reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (time - born.current) / 2.2), 3);
-    const e = energyRef.current;
+  useFrame((state, dt) => {
+    const time = reduced ? 30 : state.clock.elapsedTime;
     u.uTime.value = time;
-    u.uUnfold.value = unfold;
-    u.uEnergy.value = e;
-    u.uReach.value = 2.0 + 0.5 * e; // a quiet day still fills the stage; a big day spreads further
-    if (ringGroup.current) ringGroup.current.scale.setScalar(u.uReach.value * 1.22 * unfold + 0.001);
-    u.uWave.value = waveAt.current === null || reduced ? -1 : time - waveAt.current;
-    // where the pointer meets the galaxy's plane, in the galaxy's own frame
-    const g = group.current;
-    if (g && pointerIn.current && !reduced) {
-      const normal = new THREE.Vector3(0, 1, 0).applyQuaternion(g.getWorldQuaternion(new THREE.Quaternion()));
-      plane.setFromNormalAndCoplanarPoint(normal, g.getWorldPosition(new THREE.Vector3()));
-      state.raycaster.setFromCamera(state.pointer, state.camera);
-      if (state.raycaster.ray.intersectPlane(plane, hit)) {
-        u.uMouse.value.copy(g.worldToLocal(hit.clone()));
-        u.uMouseOn.value += (1 - u.uMouseOn.value) * 0.12;
-      }
-    } else u.uMouseOn.value *= 0.9;
+    // the star wakes to today's activity while the number counts up
+    if (born.current === null) born.current = time;
+    const rise = reduced ? 1 : 1 - Math.pow(1 - Math.min(1, (time - born.current) / 2.0), 3);
+    u.uEnergy.value = energyRef.current * rise;
+    flare.current = Math.max(0, flare.current - dt * 0.45);
+    const target = hover.current * 0.35 + flare.current;
+    u.uFlare.value += (target - u.uFlare.value) * Math.min(1, dt * 4);
+    if (!reduced && star.current) star.current.rotation.y += dt * 0.05;
+    if (companion.current) {
+      const a = time * 0.11;
+      companion.current.position.set(Math.cos(a) * R * 4.6, Math.sin(a * 0.9) * R * 0.9, Math.sin(a) * R * 4.6);
+    }
+    if (shock.current) {
+      shockAge.current += dt;
+      const k = shockAge.current;
+      shock.current.visible = k < 2.2;
+      const s = R * (1.05 + k * 2.6);
+      shock.current.scale.set(s, s, s);
+      (shock.current.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.55 * (1 - k / 2.2));
+    }
   });
 
   const budget = useMemo(() => {
-    const R = 1; // scaled each frame to sit just outside the arms
-    const pts = (from: number, to: number) =>
-      Array.from({ length: 161 }, (_, i) => {
-        const a = (from + (to - from) * (i / 160)) * Math.PI * 2;
-        return new THREE.Vector3(Math.cos(a) * R, 0, Math.sin(a) * R);
-      });
+    const pts = (from: number, to: number) => Array.from({ length: 129 }, (_, i) => {
+      const a = Math.PI / 2 - (from + (to - from) * (i / 128)) * Math.PI * 2;
+      return new THREE.Vector3(Math.cos(a) * R * 1.62, Math.sin(a) * R * 1.62, 0);
+    });
     return { all: pts(0, 1), left: input.budgetLeft > 0.002 ? pts(1 - input.budgetLeft, 1) : null };
-  }, [input.budgetLeft]);
+  }, [R, input.budgetLeft]);
 
   return (
     <>
       <points geometry={sky} material={mats.sky} />
-      <group ref={group} position={center} rotation={TILT}>
-        <points geometry={gas} material={mats.gas} renderOrder={1} />
-        <points geometry={stars} material={mats.galaxy} renderOrder={2} />
-        <points geometry={dust} material={mats.dust} renderOrder={3} />
-        <points geometry={corePoint} material={mats.core} renderOrder={4} />
-        <group ref={ringGroup}>
-          <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.05} />
-          {budget.left && <Line points={budget.left} color="#F2F2EE" lineWidth={1.1} transparent opacity={0.22} />}
+
+      <group position={[0, 0.35, 0]}>
+        {/* the loss budget, always facing you */}
+        <Billboard>
+          <Line points={budget.all} color="#F2F2EE" lineWidth={1} transparent opacity={0.12} />
+          {budget.left && <Line points={budget.left} color="#ffffff" lineWidth={1.3} transparent opacity={0.45} />}
+        </Billboard>
+
+        <group rotation={[tilt, 0, tilt * 0.35]}>
+          <points geometry={disc} material={mats.disc} />
+        </group>
+
+        <Billboard>
+          <mesh renderOrder={2} material={mats.corona}>
+            <planeGeometry args={[8 * R, 8 * R]} />
+          </mesh>
+          <mesh ref={shock} visible={false}>
+            <ringGeometry args={[0.97, 1.0, 128]} />
+            <meshBasicMaterial color="#ffffff" transparent depthWrite={false} blending={THREE.AdditiveBlending} />
+          </mesh>
+        </Billboard>
+
+        <group ref={star}>
+          <mesh material={mats.surface} onPointerOver={() => (hover.current = 1)} onPointerOut={() => (hover.current = 0)}>
+            <sphereGeometry args={[R, 128, 128]} />
+          </mesh>
+          <points geometry={loops.g} material={mats.loops} />
+        </group>
+
+        <points geometry={wind} material={mats.wind} />
+
+        {/* Antares B, the small hot companion */}
+        <group ref={companion}>
+          <mesh>
+            <sphereGeometry args={[R * 0.055, 32, 32]} />
+            <meshBasicMaterial color={[1.05, 1.08, 1.15]} toneMapped={false} />
+          </mesh>
         </group>
       </group>
     </>
   );
 }
 
-/** pulse: bump it to send a shock wave out from the core. */
-export default function AntaresStar({ input, pulse }: { input: StarInput; pulse: number }) {
+/** pulse: bump it to set off a flare. */
+export default function AntaresStar({ input, pulse, label }: { input: StarInput; pulse: number; label?: string }) {
   const reduced = useReducedMotion();
   const box = useRef<HTMLDivElement>(null);
-  const pointerIn = useRef(false);
   const [visible, setVisible] = useState(true);
   const [small, setSmall] = useState(false);
   useEffect(() => {
@@ -324,29 +473,19 @@ export default function AntaresStar({ input, pulse }: { input: StarInput; pulse:
     return () => io.disconnect();
   }, []);
   return (
-    <div ref={box} className="absolute inset-0" onPointerEnter={() => (pointerIn.current = true)} onPointerLeave={() => (pointerIn.current = false)}>
+    <div ref={box} className="absolute inset-0">
       <Canvas
         frameloop={visible ? "always" : "never"}
-        camera={{ position: [0, 0, CAM_Z], fov: FOV, near: 0.1, far: 100 }}
-        dpr={[1, 1.5]}
-        gl={{ antialias: false, alpha: true, powerPreference: "high-performance" }}
-        aria-label={t("心宿二星系：几万颗星组成的旋涡星系，心宿二在中心。旋臂伸展的范围和亮度是今天的涨跌幅，核心赚钱时金色、亏钱时银白，星系平面上的细环亮着的弧是今天还剩的亏损额度。可拖动，鼠标经过会拨开星星，点一下核心放出冲击波。")}
+        camera={{ position: [0, 0.9, 7.6], fov: 38, near: 0.1, far: 200 }}
+        dpr={[1, 2]}
+        gl={{ antialias: true, alpha: true, powerPreference: "high-performance" }}
+        aria-label={label ?? t("心宿二：大小是净资产，亮度和星风是今天的盈亏，尘盘倾斜是杠杆，外圈亮着的弧是今天还剩的亏损额度。可拖动，点一下有耀斑。")}
       >
-        <Scene input={input} pulse={pulse} reduced={reduced} small={small} pointerIn={pointerIn} />
-        <OrbitControls
-          enablePan={false}
-          enableZoom={false}
-          enableDamping
-          dampingFactor={0.06}
-          rotateSpeed={0.5}
-          minPolarAngle={Math.PI * 0.32}
-          maxPolarAngle={Math.PI * 0.68}
-          minAzimuthAngle={-0.6}
-          maxAzimuthAngle={0.6}
-        />
+        <Scene input={input} pulse={pulse} reduced={reduced} small={small} />
+        <OrbitControls enablePan={false} enableZoom={false} autoRotate={!reduced} autoRotateSpeed={0.35} enableDamping dampingFactor={0.06} minPolarAngle={Math.PI * 0.28} maxPolarAngle={Math.PI * 0.68} />
         <EffectComposer multisampling={0}>
-          <Bloom mipmapBlur intensity={0.75} luminanceThreshold={0.35} luminanceSmoothing={0.4} radius={0.7} />
-          <Vignette eskil={false} offset={0.3} darkness={0.65} />
+          <Bloom mipmapBlur intensity={0.85} luminanceThreshold={0.55} luminanceSmoothing={0.35} radius={0.75} />
+          <Vignette eskil={false} offset={0.25} darkness={0.75} />
         </EffectComposer>
       </Canvas>
     </div>

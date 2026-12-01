@@ -3,7 +3,11 @@
 import { animate, motion, useReducedMotion } from "motion/react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { moneyHex } from "@/lib/lab";
-import AntaresStar, { coreAt, WAVE_SPEED } from "./AntaresStar";
+import AntaresGalaxy, { CORE, WAVE_SPEED } from "./AntaresGalaxy";
+import AntaresStar from "./AntaresStar";
+
+type Emblem = "galaxy" | "star";
+const EMBLEM_KEY = "antares.emblem";
 import { type Limits, pctText, signedYuan, yuan } from "./data";
 import { t } from "@/lib/i18n";
 
@@ -11,7 +15,20 @@ import { t } from "@/lib/i18n";
  *  The figure counts up while the galaxy unfolds; then a shock wave leaves the core, and a sheen runs
  *  across the figure at the moment the wave reaches it. Every click sends another wave. The figure is
  *  lit from the star's side: its gradient brightens towards where the star is. */
-export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; pnlPct: number | null | undefined; net: number; limits: Limits }) {
+export default function StarStage({ pnl, pnlPct, net, leverage, limits }: { pnl: number; pnlPct: number | null | undefined; net: number; leverage: number | null | undefined; limits: Limits }) {
+  // two emblems to choose between: the particle galaxy or the living star; remembered in this browser
+  const [emblem, setEmblem] = useState<Emblem>("galaxy");
+  useEffect(() => {
+    try {
+      if (localStorage.getItem(EMBLEM_KEY) === "star") setEmblem("star");
+    } catch {}
+  }, []);
+  const choose = (e: Emblem) => {
+    setEmblem(e);
+    try {
+      localStorage.setItem(EMBLEM_KEY, e);
+    } catch {}
+  };
   const limit = net * limits.daily_loss_pct;
   const used = limit ? Math.min(1, Math.max(0, -pnl) / limit) : 0;
   const [money, setMoney] = useState("#F2F2EE");
@@ -39,8 +56,7 @@ export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; p
     const o = b.getBoundingClientRect();
     const x = (r.left + r.width / 2 - o.left - o.width / 2) / o.height;
     const y = -(r.top + r.height / 2 - o.top - o.height / 2) / o.height;
-    const core = coreAt(o.width / Math.max(1, o.height));
-    setToStar({ dx: core.x - x, dy: core.y - y });
+    setToStar({ dx: CORE.x - x, dy: CORE.y - y });
   }, [size, font]);
   const lightAngle = (Math.atan2(toStar.dx, toStar.dy) * 180) / Math.PI; // CSS: 0deg points up, 90deg right
 
@@ -89,7 +105,22 @@ export default function StarStage({ pnl, pnlPct, net, limits }: { pnl: number; p
         if (!reduced && Math.hypot(e.clientX - down.current.x, e.clientY - down.current.y) < 6) sendWave();
       }}
     >
-      <AntaresStar input={{ pnlPct: pnlPct ?? 0, budgetLeft: 1 - used }} pulse={pulse} />
+      {emblem === "galaxy" ? (
+        <AntaresGalaxy input={{ pnlPct: pnlPct ?? 0, budgetLeft: 1 - used }} pulse={pulse} />
+      ) : (
+        <AntaresStar input={{ pnlPct: pnlPct ?? 0, net, leverage: leverage ?? 1, budgetLeft: 1 - used, money }} pulse={pulse} />
+      )}
+      <div className="absolute left-5 top-4 flex gap-1 rounded-full border border-[#F2F2EE]/15 bg-black/40 p-1 text-[12px]" onClick={(e) => e.stopPropagation()}>
+        {(["galaxy", "star"] as const).map((k) => (
+          <button
+            key={k}
+            onClick={() => choose(k)}
+            className={`rounded-full px-3 py-1 transition-colors ${emblem === k ? "bg-[#F2F2EE] text-black" : "text-[#F2F2EE]/60 hover:text-[#F2F2EE]"}`}
+          >
+            {k === "galaxy" ? t("星系") : t("恒星")}
+          </button>
+        ))}
+      </div>
       {/* a soft shade so the figure reads over bright gas */}
       <div className="pointer-events-none absolute bottom-0 left-0 h-[55%] w-[60%] bg-[radial-gradient(ellipse_at_15%_85%,rgba(0,0,0,.6)_0%,rgba(0,0,0,.25)_45%,transparent_72%)]" />
       <div ref={figure} className="pointer-events-none absolute bottom-[9%] left-[6%]">

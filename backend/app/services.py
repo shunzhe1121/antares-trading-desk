@@ -337,6 +337,17 @@ def _settle_trade_writes(session: Session) -> None:
 _TRIED: dict[tuple[str, date], float] = {}  # (code, start) -> when we last asked for its full history
 
 
+# A day's bar is final only after the close has settled; before that the source returns the live price as
+# "today's close", and a bar saved then would never be replaced (only missing days are fetched).
+BAR_FINAL_AT = time(15, 30)
+
+
+def last_final_day() -> date:
+    """The latest day whose daily bar can be stored (Beijing time)."""
+    now = now_cn()
+    return now.date() if now.time() >= BAR_FINAL_AT else now.date() - timedelta(days=1)
+
+
 def _ensure_bars(s: Session, code: str, start: date, end: date, have: dict[date, float], retry_after: float = 1800) -> None:
     """Download whatever daily closes `code` is missing between start and end into the cache table.
 
@@ -344,7 +355,7 @@ def _ensure_bars(s: Session, code: str, start: date, end: date, have: dict[date,
     A history that starts after `start` (new listing, long suspension, delisted) is asked for again
     only after `retry_after` seconds, so it does not cost a request on every refresh.
     """
-    last_day = min(end, today_cn())
+    last_day = min(end, last_final_day())
     if have and min(have) <= start + timedelta(days=7):
         need_from = max(have) + timedelta(days=1)
     elif _time.monotonic() - _TRIED.get((code, start), -1e9) < retry_after:
@@ -356,10 +367,48 @@ def _ensure_bars(s: Session, code: str, start: date, end: date, have: dict[date,
     bars = get_provider().daily_closes(code, need_from, end)
     _TRIED[(code, start)] = _time.monotonic()
     for d, c in bars.items():
-        if d not in have:
+        if d not in have and d <= last_day:
             s.add(PriceBar(code=code, bar_date=d, close=c))
             have[d] = c
     s.flush()
+
+
+_RECHECKED: dict[str, date] = {}
+
+
+def recheck_recent_bars(s: Session, days: int = 10) -> int:
+    """Download the last days' closes again for every stock cached in that window and correct any that
+    differ, dropping bars of days not yet final. Bars saved mid-session by older versions hold a live
+    price as the close and would otherwise stay wrong for good (it showed as a wrong previous close in
+    today's P&L). Runs once per final day; returns how many bars changed."""
+    final = last_final_day()
+    if _RECHECKED.get("day") == final:
+        return 0
+    start = final - timedelta(days=days)
+    codes = s.scalars(select(PriceBar.code).where(PriceBar.bar_date >= start).distinct()).all()
+    changed, failed = 0, False
+    for code in codes:
+        rows = {b.bar_date: b for b in s.scalars(select(PriceBar).where(PriceBar.code == code, PriceBar.bar_date >= start))}
+        for d, row in rows.items():
+            if d > final:
+                s.delete(row)
+                changed += 1
+        try:
+            fresh = get_provider().daily_closes(code, start, final)
+        except Exception:
+            failed = True
+            continue
+        for d, c in fresh.items():
+            row = rows.get(d)
+            if row is not None and d <= final and abs(row.close - c) > 1e-6:
+                row.close = c
+                changed += 1
+    s.flush()
+    if not failed:
+        _RECHECKED["day"] = final
+    if changed:
+        log.info("corrected %d cached closes", changed)
+    return changed
 
 
 class PriceBook:

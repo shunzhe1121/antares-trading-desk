@@ -66,6 +66,7 @@ def refresh_prices(lookback_days: int = 400) -> bool:
     try:
         with session_scope() as s:
             user = services.get_user(s)
+            services.recheck_recent_bars(s)  # once per day: fix closes saved before their day was over
             services.build_context(s, user, lookback_days=lookback_days, live=False, fetch=True)
             services.backfill_history(s, user)  # the archive needs every stock ever traded
         refresh_state["last_done"] = now_cn().isoformat(timespec="seconds")

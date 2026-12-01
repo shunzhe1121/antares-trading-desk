@@ -576,4 +576,7 @@ export const EN: Record<string, string> = {
   "已付利息": "Interest paid",
   "融资年利率": "Margin interest rate",
   "按现在的负债每天约 {v} 元": "About {v} a day on today's debt",
+  "恒星": "Star",
+  "星系": "Galaxy",
+  "心宿二：大小是净资产，亮度和星风是今天的盈亏，尘盘倾斜是杠杆，外圈亮着的弧是今天还剩的亏损额度。可拖动，点一下有耀斑。": "Antares: its size is net assets, its brightness and stellar wind today's P&L, the dust disc tilts with leverage, and the lit arc of the outer ring is the loss budget left today. Drag to turn it; click for a flare.",
 };

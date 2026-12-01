@@ -46,6 +46,13 @@ def app_env(tmp_path, monkeypatch):
     from app.market import provider
 
     config.get_settings.cache_clear()
+    # the fake market's bars are all final, whatever the time of day the tests run
+    from datetime import time
+
+    from app import services
+
+    monkeypatch.setattr(services, "BAR_FINAL_AT", time(0, 0))
+    services._RECHECKED.clear()
     db.reset_engine(f"sqlite:///{tmp_path / 't.db'}")
     db.init_db()
     yield provider
