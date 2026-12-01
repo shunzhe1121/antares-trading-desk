@@ -135,6 +135,9 @@ class DemoProvider:
         return {"indices": out, "breadth": {"up": up, "down": 5300 - up - flat, "flat": flat},
                 "turnover": 1.05e12 + _rng("turnover", day).uniform(-1.5e11, 2.5e11), "source": "演示数据"}
 
+    def turnover_history(self, start, end):
+        return {d: 1.05e12 + _rng("turnover", d).uniform(-1.5e11, 2.5e11) for d in self.m.days if start <= d <= end}
+
     def distribution(self):
         day = self.m.days[-1]
         b = self.indices()["breadth"]

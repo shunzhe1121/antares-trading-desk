@@ -512,3 +512,14 @@ def test_environment_sources_parse_the_real_shapes(monkeypatch):
     assert sources.ENV_SERIES["bond_cn10"](date(2026, 11, 20)) == {date(2026, 11, 30): 1.584}
     assert sources.ENV_SERIES["bond_us10"](date(2026, 11, 20)) == {date(2026, 11, 30): 4.93}
     assert sources.ENV_SERIES["margin"](date(2026, 11, 20))[date(2026, 11, 27)] == 2114251899756 and pages[-2:] == [1, 2]
+
+
+def test_past_turnover_adds_the_two_composites(monkeypatch):
+    from datetime import date
+
+    from app.market import sources
+
+    bars = {"1.000001": ["2026-11-27,700000000000.0", "2026-11-30,800000000000.0"], "0.399106": ["2026-11-30,1000000000000.0"]}
+    monkeypatch.setattr(sources.httpx, "get", lambda url, params=None, **kw: _Resp({"data": {"klines": bars[params["secid"]]}}))
+    # a day missing from either composite is left out rather than half counted
+    assert sources.em_turnover_history(date(2026, 11, 20), date(2026, 11, 30)) == {date(2026, 11, 30): 1.8e12}

@@ -225,6 +225,24 @@ def em_indices() -> dict:
     return {"indices": indices, "breadth": breadth, "turnover": sum(amounts) if all(amounts) else None, "source": "东方财富"} if indices else {}
 
 
+def em_turnover_history(start: date, end: date) -> dict[date, float]:
+    """Past days' 两市成交额 (yuan): the same two composites as the live figure, from daily bars (f57 =
+    turnover). Tencent's and Sina's index bars carry volume only. Up / down counts have no history anywhere
+    free (the distribution endpoint ignores its date), so those build up from the days the app saw live."""
+    per: list[dict[date, float]] = []
+    for code in TURNOVER:
+        secid = f"{1 if code.startswith('000') else 0}.{code}"
+        r = _get("https://push2his.eastmoney.com/api/qt/stock/kline/get", secid=secid, fields1="f1", fields2="f51,f57", klt=101, fqt=0,
+                 beg=f"{start:%Y%m%d}", end=f"{end:%Y%m%d}", lmt=500, ut="fa5fd1943c7b386f172d6893dbfba10b")
+        rows = {}
+        for line in ((r.json().get("data") or {}).get("klines") or []):
+            d_s, _, a_s = str(line).partition(",")
+            if (a := _num(a_s)) is not None:
+                rows[date.fromisoformat(d_s[:10])] = a
+        per.append(rows)
+    return {d: sum(p[d] for p in per) for d in per[0] if all(d in p for p in per)}
+
+
 def tencent_indices() -> dict:
     """Fallback: index levels and turnover only (Tencent has no up / down counts)."""
     syms = {c: ("sh" if m == "1" else "sz") + c for c, m, _ in INDICES} | {"399106": "sz399106"}
@@ -502,4 +520,5 @@ def market_chains() -> dict[str, Chain]:
         "board_history": Chain([Source("东方财富", em_board_history)]),
         "industries": Chain([Source("东方财富", em_industries)]),
         "env": Chain([Source("中证指数 / 东方财富", lambda key, start: ENV_SERIES[key](start))]),
+        "turnover_history": Chain([Source("东方财富", em_turnover_history)]),
     }

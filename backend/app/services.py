@@ -971,6 +971,16 @@ def snapshot_market(s: Session) -> dict:
         s.merge(old)
         saved["backfill_days"] += 1
 
+    # Turnover for past days the app did not see live (two daily-bar requests cover them all).
+    short = [d for d in past if d not in set(s.scalars(select(MarketDay.day).where(MarketDay.day.in_(past), MarketDay.turnover.is_not(None))))]
+    if short:
+        for d, amount in p.turnover_history(min(short), max(short)).items():
+            if d in short:
+                old = s.get(MarketDay, d) or MarketDay(day=d)
+                old.turnover = amount
+                s.merge(old)
+                saved["backfill_turnover"] = saved.get("backfill_turnover", 0) + 1
+
     # Board history for the rotation matrix, once: one request per first-level board.
     have_days = s.scalar(select(func.count(func.distinct(BoardDay.day))).where(BoardDay.level == "l1")) or 0
     if l1 and have_days < ROTATION_DAYS:

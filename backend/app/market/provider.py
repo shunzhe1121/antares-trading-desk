@@ -56,6 +56,9 @@ class MarketProvider(Protocol):
     def industries(self, codes: list[str]) -> dict[str, str]:
         """Each share's second-level industry name (matches l2 board names)."""
 
+    def turnover_history(self, start: date, end: date) -> dict[date, float]:
+        """Past days' 两市成交额 (yuan), the same measure as indices()["turnover"]."""
+
     def env_series(self, key: str, start: date) -> dict[date, float]:
         """A daily market-environment series from `start`, keyed as sources.ENV_SERIES (index closes and P/E,
         whole-market turnover, 10-year yields in percent, the market's margin balance and float value)."""
@@ -99,8 +102,11 @@ class OfflineProvider:
     def env_series(self, key, start):
         return {}
 
+    def turnover_history(self, start, end):
+        return {}
 
-MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境"}
+
+MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额"}
 
 
 class AkshareProvider:
@@ -155,6 +161,9 @@ class AkshareProvider:
 
     def env_series(self, key: str, start: date) -> dict[date, float]:
         return self.market["env"](key, start) or {}
+
+    def turnover_history(self, start: date, end: date) -> dict[date, float]:
+        return self.market["turnover_history"](start, end) or {}
 
     def trading_days(self, start: date, end: date) -> list[date]:
         days = self.calendar(start, end)
@@ -366,6 +375,9 @@ class GuardedProvider:
             if got:
                 self.saved.put("industries", {c: v[1] for c, v in self.industry_cache.items()})
         return {c: self.industry_cache[c][1] for c in codes if c in self.industry_cache}
+
+    def turnover_history(self, start, end):
+        return self._call("turnover_history", lambda: self.inner.turnover_history(start, end), {}, timeout=self.history_timeout, slow=True)
 
     def env_series(self, key, start):
         """Downloaded only by the background job (services.refresh_env), never during a page request."""

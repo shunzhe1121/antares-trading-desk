@@ -146,6 +146,10 @@ class FakeMarket(FakeProvider):
     def industries(self, codes):
         return {c: "保险Ⅱ" for c in codes}
 
+    def turnover_history(self, start, end):
+        self.turnover_calls = getattr(self, "turnover_calls", 0) + 1
+        return {d: 1.2e12 for d in self.days if start <= d <= end}
+
 
 def test_market_mood_boards_and_rotation(app_env):
     days = weekdays(today_cn(), 30)
@@ -171,6 +175,7 @@ def test_market_mood_boards_and_rotation(app_env):
         with db.session_scope() as s:
             again = services.snapshot_market(s)
         assert again["backfill_days"] == 0 and fake.board_calls == 2  # history is fetched once
+        assert first["backfill_turnover"] >= 15 and fake.turnover_calls == 1 and "backfill_turnover" not in again
 
         m = c.get("/api/market/mood").json()
         assert m["breadth"]["up"] == 3000 and m["limits"]["zt"] == 3 and m["limits"]["max_streak"] == 3
@@ -183,6 +188,7 @@ def test_market_mood_boards_and_rotation(app_env):
         hist = c.get("/api/market/history").json()
         assert [d["zt"] for d in hist["mood"]][-4:] == [3, 3, 3, 3] and hist["mood"][-1]["up"] == 3000
         assert hist["mood"][-2]["up"] is None  # breadth only exists for days seen live
+        assert hist["mood"][-2]["turnover"] == 1.2e12 and hist["mood"][-1]["turnover"] == 1.5e12  # turnover is backfilled; today stays live
         assert hist["rotation"]["boards"][0]["name"] == "有色金属" and len(hist["rotation"]["days"]) == 10
 
 
