@@ -209,7 +209,33 @@ class SettingsIn(BaseModel):
     margin_warn: float | None = None
     margin_call: float | None = None
     margin_rate: float | None = None
+    risk_per_trade: float | None = None
+    dd_cool: float | None = None
+    cool_days: float | None = None
+    dd_stop: float | None = None
+    cap_single: float | None = None
+    cap_single_weak: float | None = None
+    cap_total_weak: float | None = None
     color_convention: str | None = None
+
+
+@router.get("/risk")
+def risk(s: Session = Depends(get_session)):
+    """The drawdown tier the account is in and the limits position sizing works with (the user's own rules)."""
+    user = services.get_user(s)
+    return services.risk_payload(s, user, services.market_env_cached(s, user))
+
+
+@router.get("/market/env")
+def market_env(s: Session = Depends(get_session)):
+    """The market environment card: rule 4's conditions and caps, and the readings beside them."""
+    return plain(services.market_env_cached(s, services.get_user(s)))
+
+
+@router.get("/risk/size")
+def risk_size(buy: float, stop: float, s: Session = Depends(get_session)):
+    """Shares to buy at `buy` with a stop at `stop`, by the user's single-trade risk and single-stock cap."""
+    return services.position_size_payload(s, services.get_user(s), buy, stop)
 
 
 @router.get("/settings")

@@ -4,6 +4,7 @@ import { useMemo } from "react";
 import { BreadthBar, useMood } from "@/components/market/MarketBand";
 import { useBoards } from "@/components/market/HeldSectors";
 import { ConceptEnds, HeatField, Ladder, MoodTrend, Rotation } from "@/components/market/Panels";
+import EnvCard from "@/components/market/EnvCard";
 import Spectrum from "@/components/market/Spectrum";
 import { Empty, ErrorNote, Page, PageHead, Plate, Readout } from "@/components/ui";
 import { useApi, type MarketHistory } from "@/lib/api";
@@ -45,6 +46,10 @@ export default function MarketPage() {
               ))}
             </div>
           )}
+
+          <Plate label={t("环境")} help={t("按你自己的环境规则读大盘：任一条件命中，计划卡改用设置页里「环境偏弱时」的上限。只用来提醒，不是买卖建议。每张图右上角的 ⓘ 是它的作用和读法。")}>
+            <EnvCard />
+          </Plate>
 
           {m.distribution.length > 0 && (
             <Plate label={t("涨跌分布")} aside={savedNote(m.saved_at)}>

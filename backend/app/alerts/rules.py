@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from ..models import AlertEvent, AlertRule, User
 from ..connections import load as load_connections
+from ..engine.limits import at_limit_down
 from .notifier import push
 
 RULE_LABELS = {
@@ -18,6 +19,7 @@ RULE_LABELS = {
     "LEVERAGE_MAX": "杠杆过高",
     "MAINT_RATIO_MIN": "维持担保比例过低",
     "DAILY_DRAWDOWN_MAX": "今日亏损到上限",
+    "DRAWDOWN_TIER": "回撤进入冷静期",
 }
 
 DEFAULT_RULES = [
@@ -25,19 +27,43 @@ DEFAULT_RULES = [
     ("LEVERAGE_MAX", "", 1.50, "杠杆不超过 1.5 倍"),
     ("MAINT_RATIO_MIN", "", 1.50, "维持担保比例不低于 150%"),
     ("DAILY_DRAWDOWN_MAX", "", 0.02, "当日亏损不超过净资产 2%"),
+    ("DRAWDOWN_TIER", "", 0.10, "净资产距高点回撤 10% 进入冷静期"),
 ]
+FIRST_KINDS = {"POSITION_SHARE_MAX", "LEVERAGE_MAX", "MAINT_RATIO_MIN", "DAILY_DRAWDOWN_MAX"}  # defaults before offers were tracked
 
 
 def ensure_default_rules(s: Session, user: User) -> None:
-    if s.scalar(select(AlertRule).where(AlertRule.user_id == user.id)):
+    """Give every user each default rule once: all of them on a new account, and a default added later the
+    first time it runs after the update. A rule the user deleted is not brought back (the kinds already
+    offered are kept in the `rule_kinds_offered` setting)."""
+    from ..models import UserSetting
+
+    row = s.scalar(select(UserSetting).where(UserSetting.user_id == user.id, UserSetting.key == "rule_kinds_offered"))
+    if row:
+        offered = set(row.value.split(","))
+    else:
+        has_rules = s.scalar(select(AlertRule.id).where(AlertRule.user_id == user.id).limit(1)) is not None
+        offered = set(FIRST_KINDS) if has_rules else set()
+    have = set(s.scalars(select(AlertRule.kind).where(AlertRule.user_id == user.id)))
+    new = [r for r in DEFAULT_RULES if r[0] not in offered]
+    if not new and row:
         return
-    for kind, code, th, note in DEFAULT_RULES:
-        s.add(AlertRule(user_id=user.id, kind=kind, code=code, threshold=th, note=note))
+    for kind, code, th, note in new:
+        if kind not in have:
+            s.add(AlertRule(user_id=user.id, kind=kind, code=code, threshold=th, note=note))
+        offered.add(kind)
+    value = ",".join(sorted(offered))
+    if row:
+        row.value = value
+    else:
+        s.add(UserSetting(user_id=user.id, key="rule_kinds_offered", value=value))
     s.flush()
 
 
-def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: dict[str, dict], today: date, send: bool = True) -> list[str]:
-    """Return messages for rules that fire; each rule fires at most once per day."""
+def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: dict[str, dict], today: date, send: bool = True,
+             risk: dict | None = None) -> list[str]:
+    """Return messages for rules that fire; each rule fires at most once per day. Every rule only reminds:
+    nothing here stops a trade. `risk` is services.risk_payload (the drawdown tier), when known."""
     fired_today = {e.rule_id for e in s.scalars(select(AlertEvent).where(AlertEvent.user_id == user.id, AlertEvent.fired_on == today))}
     m = positions["margin"]
     net = m.get("net_asset") or 0.0
@@ -52,7 +78,7 @@ def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: 
             if q and q.get("price"):
                 p = q["price"]
                 if rule.kind == "PRICE_BELOW" and p <= rule.threshold:
-                    msg = f"{q.get('name', rule.code)}（{rule.code}）现价 {p:.2f}，已跌破你设的 {rule.threshold:.2f}"
+                    msg = f"{q.get('name', rule.code)}（{rule.code}）现价 {p:.2f}，已跌破你设的 {rule.threshold:.2f}" + _cannot_sell(rule.code, q)
                 elif rule.kind == "PRICE_ABOVE" and p >= rule.threshold:
                     msg = f"{q.get('name', rule.code)}（{rule.code}）现价 {p:.2f}，已突破你设的 {rule.threshold:.2f}"
         elif rule.kind == "POSITION_SHARE_MAX":
@@ -63,7 +89,13 @@ def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: 
         elif rule.kind == "LEVERAGE_MAX" and (m.get("leverage") or 0) > rule.threshold:
             msg = f"当前杠杆 {m['leverage']:.2f} 倍，超过你设的 {rule.threshold:.2f} 倍"
         elif rule.kind == "MAINT_RATIO_MIN" and m.get("maintenance_ratio") and m["maintenance_ratio"] < rule.threshold:
-            msg = f"维持担保比例 {m['maintenance_ratio']:.0%}，低于你设的 {rule.threshold:.0%}"
+            msg = f"维持担保比例 {m['maintenance_ratio']:.0%}，低于你设的 {rule.threshold:.0%}" + _estimated(m)
+        elif rule.kind == "DRAWDOWN_TIER" and risk and risk["state"] != "normal" and risk.get("prev_state") != risk["state"]:
+            dd = abs(risk["drawdown"])
+            if risk["state"] == "cooling":
+                msg = f"净资产距高点回撤 {dd:.1%}，进入冷静期（你的规则：{risk['days_left']} 个交易日内不入金、不补仓，单笔风险减半）"
+            else:
+                msg = f"净资产距高点回撤 {dd:.1%}，到了只减不加线（你的规则：回撤收回到 {rule.threshold:.0%} 以内再加仓）"
         elif rule.kind == "DAILY_DRAWDOWN_MAX" and net and today_pnl < -rule.threshold * net:
             msg = f"今日亏损 {-today_pnl:,.0f} 元，已到你设的上限（净资产的 {rule.threshold:.1%}）。新开仓前先填检查单"
         if msg:
@@ -73,3 +105,22 @@ def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: 
             msgs.append(msg)
     s.flush()
     return msgs
+
+
+def _cannot_sell(code: str, q: dict) -> str:
+    """A stop alert that cannot be acted on right now says so: at the limit-down price there may be no buyers,
+    and a suspended share does not trade."""
+    if q.get("volume") == 0:
+        return "。今天还没有成交，可能停牌，止损暂时无法执行"
+    if q.get("prev_close") and at_limit_down(code, q.get("name", ""), q["price"], q["prev_close"]):
+        return "。现价就是跌停价，可能卖不出去"
+    return ""
+
+
+def _estimated(m: dict) -> str:
+    """Margin figures are rolled forward from the last broker figures (services.margin_payload); say how far."""
+    if not m.get("as_of"):
+        return ""
+    if m.get("rolled_days"):
+        return f"（估算：{m['as_of']} 校准后推了 {m['rolled_days']} 个交易日，以券商为准）"
+    return f"（{m['as_of']} 校准）"

@@ -54,7 +54,19 @@ export function MarginRuler({ margin, mv, vertical = false, limits = DEFAULT_LIM
     <div className="min-w-0">
       <div className="flex items-baseline justify-between gap-3">
         <span className="text-[12px] text-[#F2F2EE]/50">{t("离两融警戒线")}</span>
-        <span className="text-[12px] tabular-nums text-[#F2F2EE]/50">{t("维保 {v}", { v: ratio ? `${Math.round(ratio * 100)}%` : "—" })}</span>
+        <span className="text-[12px] tabular-nums text-[#F2F2EE]/50">
+          {t("维保 {v}", { v: ratio ? `${Math.round(ratio * 100)}%` : "—" })}
+          {/* rolled forward from the last broker figures (services.margin_payload); a week on, ask for new ones */}
+          {!!margin.rolled_days && (
+            <a
+              href="/positions"
+              title={t("按 {d} 的券商数推算了 {n} 个交易日，以券商为准", { d: margin.as_of ?? "", n: margin.rolled_days })}
+              className={margin.rolled_days >= 5 ? "ml-1.5 font-[650] text-[#F2F2EE] underline decoration-[#F2F2EE]/30 underline-offset-2" : "ml-1.5"}
+            >
+              {margin.rolled_days >= 5 ? t("估算 · {n} 天未校准", { n: margin.rolled_days }) : t("估算")}
+            </a>
+          )}
+        </span>
       </div>
       <div className={`relative mt-2 ${vertical ? "h-40 w-full" : "h-[22px]"}`}>
         {/* ticks every 10% */}

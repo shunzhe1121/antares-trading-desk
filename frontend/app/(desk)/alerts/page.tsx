@@ -1,11 +1,12 @@
 "use client";
 
 import { Trash2 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { ActionButton, Empty, ErrorNote, Field, Page, PageHead, Plate, Readout, Segmented, Switch, inputClass, textareaClass } from "@/components/ui";
-import { send, useApi, type Dashboard, type Margin, type Position } from "@/lib/api";
+import { send, useApi, type Dashboard, type Margin, type Position, type PositionSize, type Risk } from "@/lib/api";
 import { msg, t } from "@/lib/i18n";
 import { todayCn } from "@/lib/format";
+import { yuan } from "@/components/desk/data";
 
 type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean; price: number | null; name: string | null };
 type Rules = { kinds: Record<string, string>; rules: Rule[] };
@@ -21,14 +22,15 @@ const RULE_NAME: Record<string, string> = {
   LEVERAGE_MAX: msg("杠杆过高"),
   MAINT_RATIO_MIN: msg("维持担保比例过低"),
   DAILY_DRAWDOWN_MAX: msg("今日亏损到上限"),
+  DRAWDOWN_TIER: msg("回撤进入冷静期"),
 };
 const ruleName = (kind: string, fallback: string) => (RULE_NAME[kind] ? t(RULE_NAME[kind]) : fallback);
 
-const RATIO = ["POSITION_SHARE_MAX", "DAILY_DRAWDOWN_MAX", "MAINT_RATIO_MIN"];
+const RATIO = ["POSITION_SHARE_MAX", "DAILY_DRAWDOWN_MAX", "MAINT_RATIO_MIN", "DRAWDOWN_TIER"];
 const fmt = (kind: string, v: number) => (RATIO.includes(kind) ? `${(v * 100).toFixed(kind === "DAILY_DRAWDOWN_MAX" ? 1 : 0)}%` : kind === "LEVERAGE_MAX" ? `${v.toFixed(2)}×` : v.toFixed(2));
 
 /** Where each rule stands right now, from the same numbers the backend checks. */
-function reading(r: Rule, pos?: Pos, dash?: Dashboard): { now: number | null; who?: string; bad: boolean; lowIsBad: boolean } {
+function reading(r: Rule, pos?: Pos, dash?: Dashboard, risk?: Risk): { now: number | null; who?: string; bad: boolean; lowIsBad: boolean } {
   const m = pos?.margin;
   switch (r.kind) {
     case "POSITION_SHARE_MAX": {
@@ -49,6 +51,10 @@ function reading(r: Rule, pos?: Pos, dash?: Dashboard): { now: number | null; wh
       const v = net && dash ? Math.max(0, -dash.today_pnl) / net : null;
       return { now: v, bad: v !== null && v >= r.threshold, lowIsBad: false };
     }
+    case "DRAWDOWN_TIER": {
+      const v = risk ? Math.abs(risk.drawdown) : null;
+      return { now: v, bad: v !== null && v >= r.threshold, lowIsBad: false };
+    }
     case "PRICE_BELOW":
     case "PRICE_ABOVE": {
       const v = r.price; // quoted for any code, held or not (/api/rules)
@@ -64,6 +70,7 @@ const UNIT: Record<string, { scale: number; step: number; min: number; max: numb
   DAILY_DRAWDOWN_MAX: { scale: 100, step: 0.001, min: 0.002, max: 0.2, suffix: "%", digits: 1 },
   MAINT_RATIO_MIN: { scale: 100, step: 0.05, min: 1.1, max: 5, suffix: "%", digits: 0 },
   LEVERAGE_MAX: { scale: 1, step: 0.05, min: 1, max: 3, suffix: "×", digits: 2 },
+  DRAWDOWN_TIER: { scale: 100, step: 0.01, min: 0.02, max: 0.5, suffix: "%", digits: 0 },
   PRICE_BELOW: { scale: 1, step: 0.01, min: 0.01, max: 1e6, suffix: "", digits: 2 },
   PRICE_ABOVE: { scale: 1, step: 0.01, min: 0.01, max: 1e6, suffix: "", digits: 2 },
 };
@@ -74,15 +81,16 @@ const snap = (kind: string, v: number) => {
 
 /** One guard rail: a scale with your line on it and a lit dot where things are now. Drag the line, or
  *  click its number to type a new one. */
-function Rail({ r, pos, dash, onToggle, onDelete, onThreshold }: {
+function Rail({ r, pos, dash, risk, onToggle, onDelete, onThreshold }: {
   r: Rule;
   pos?: Pos;
   dash?: Dashboard;
+  risk?: Risk;
   onToggle: (v: boolean) => void;
   onDelete: () => void;
   onThreshold: (v: number) => Promise<void>;
 }) {
-  const g = reading(r, pos, dash);
+  const g = reading(r, pos, dash, risk);
   const name = ruleName(r.kind, r.label);
   const [draft, setDraft] = useState<number | null>(null);
   const [typing, setTyping] = useState<string | null>(null);
@@ -93,7 +101,7 @@ function Rail({ r, pos, dash, onToggle, onDelete, onThreshold }: {
   // Scale runs from 0 to a bit past whichever is larger; it holds still while you drag.
   const top = frozenTop ?? Math.max(r.threshold * 1.6, (g.now ?? 0) * 1.15, 1e-6);
   const x = (v: number) => `${Math.min(100, Math.max(0, (v / top) * 100))}%`;
-  const bad = g.now !== null && (g.lowIsBad ? g.now < thr : r.kind === "DAILY_DRAWDOWN_MAX" ? g.now >= thr : g.now > thr);
+  const bad = g.now !== null && (g.lowIsBad ? g.now < thr : ["DAILY_DRAWDOWN_MAX", "DRAWDOWN_TIER"].includes(r.kind) ? g.now >= thr : g.now > thr);
   const gap = g.now === null ? null : g.lowIsBad ? g.now - thr : thr - g.now;
 
   const valueAt = (clientX: number) => {
@@ -251,18 +259,46 @@ function Ladder({ buy, stop, target }: { buy: number; stop: number; target: numb
   );
 }
 
+/** How many shares the plan allows by the user's own rules: a stop-out loses at most the single-trade risk
+ *  (halved in a drawdown tier), in whole lots, within the single-stock cap (engine/risk.position_size). */
+function Sizer({ buy, stop }: { buy: number; stop: number }) {
+  const q = useDeferredValue(buy > 0 && stop > 0 && stop < buy ? `/api/risk/size?buy=${buy}&stop=${stop}` : null);
+  const z = useApi<PositionSize>(q, 0, true).data;
+  if (!q || !z) return null;
+  const r = z.risk;
+  const why = [
+    t("单笔风险 {p}% 净资产", { p: +(r.risk_pct * 100).toFixed(2) }),
+    ...(r.risk_mult < 1 ? [r.state === "cooling" ? t("冷静期减半") : t("只减不加期间减半")] : []),
+    ...(z.capped ? [r.weak ? t("已按环境偏弱时的单只上限 {p}% 截断", { p: Math.round(r.single_cap * 100) }) : t("已按单只上限 {p}% 截断", { p: Math.round(r.single_cap * 100) })] : []),
+  ];
+  return (
+    <div className="grid grid-cols-2 gap-6 border-t border-line pt-6 sm:grid-cols-3">
+      <Readout label={t("按你的规则可买")} value={t("{n} 股", { n: z.shares.toLocaleString() })} size={28} sub={why.join(" · ")} />
+      <Readout label={t("要花")} value={yuan(z.cost)} size={20} sub={t("占净资产 {p}%", { p: (z.share_of_net * 100).toFixed(1) })} />
+      <Readout label={t("止损最多亏")} value={yuan(z.shares * (buy - stop))} size={20} sub={t("额度 {v}", { v: yuan(z.budget) })} />
+      {r.enabled && r.state === "reduce_only" && <p className="col-span-full text-[13px] font-[650]">{t("提醒：现在在你的只减不加线以下")}</p>}
+      {r.total_cap !== null && z.holdings_after !== null && z.holdings_after > r.total_cap && (
+        <p className="col-span-full text-[13px] font-[650]">
+          {t("提醒：买完总仓位 {a}，超过环境偏弱时的 {c}", { a: `${Math.round(z.holdings_after * 100)}%`, c: `${Math.round(r.total_cap * 100)}%` })}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export default function Alerts() {
   const rules = useApi<Rules>("/api/rules");
   const events = useApi<Event[]>("/api/alerts", 60_000);
   const signals = useApi<Sig[]>("/api/signals");
   const pos = useApi<Pos>("/api/positions", 60_000);
   const dash = useApi<Dashboard>("/api/dashboard", 60_000);
+  const risk = useApi<Risk>("/api/risk", 300_000);
   const [price, setPrice] = useState<{ code: string; kind: "PRICE_BELOW" | "PRICE_ABOVE"; threshold: string }>({ code: "", kind: "PRICE_BELOW", threshold: "" });
   const [plan, setPlan] = useState({ code: "", buy_price: "", stop_price: "", target_price: "", reason: "" });
 
   const list = rules.data?.rules ?? [];
   const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !list.some((r) => r.kind === k));
-  const breached = useMemo(() => list.filter((r) => r.enabled && reading(r, pos.data, dash.data).bad).length, [list, pos.data, dash.data]);
+  const breached = useMemo(() => list.filter((r) => r.enabled && reading(r, pos.data, dash.data, risk.data).bad).length, [list, pos.data, dash.data, risk.data]);
   const today = todayCn();
   const firedToday = (events.data ?? []).filter((e) => e.at.startsWith(today)).length;
 
@@ -289,6 +325,7 @@ export default function Alerts() {
                   r={r}
                   pos={pos.data}
                   dash={dash.data}
+                  risk={risk.data}
                   onToggle={(v) => update(r, { enabled: v })}
                   onThreshold={(v) => update(r, { threshold: v, note: "" })}
                   onDelete={async () => {
@@ -369,6 +406,7 @@ export default function Alerts() {
                 </ActionButton>
               </div>
               <Ladder buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} target={plan.target_price ? Number(plan.target_price) : null} />
+              <Sizer buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} />
             </div>
           </Plate>
           <div className="flex flex-col gap-16">

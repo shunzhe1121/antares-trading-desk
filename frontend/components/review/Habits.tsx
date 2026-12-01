@@ -137,8 +137,12 @@ function dials(L: Leaks): DialProps[] {
       max: 10,
       line: 0,
       badAbove: true,
-      verdict: t("近 20 个交易日亏损超过市值 10% 时还在转钱进来"),
-      hint: L.deposits_after_drawdown.items.slice(-4).map((x) => t("{day} 转入 {v}", { day: x.day, v: wan(x.amount) })).join(t("；")) || t("没有发生"),
+      verdict: t("冷静期或只减不加期间还在转钱进来"),
+      hint:
+        L.deposits_after_drawdown.items
+          .slice(-4)
+          .map((x) => t("{day} 回撤 {p}% 时转入 {v}", { day: x.day, p: Math.abs(x.drawdown * 100).toFixed(1), v: wan(x.amount) }))
+          .join(t("；")) || t("没有发生"),
     },
     {
       title: t("卖飞"),

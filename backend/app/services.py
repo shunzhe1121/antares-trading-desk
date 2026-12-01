@@ -560,6 +560,53 @@ def margin_payload(ctx: dict, s: Session, user: User, total_mv: float) -> dict:
             **margin_ratios(total_mv, cash, debt)}
 
 
+RISK_LOOKBACK = 400  # days of history the drawdown high is looked for in
+
+
+def account_tiers(s: Session, user: User) -> tuple[float, float, list[dict]]:
+    """Net assets and market value now, and the account's drawdown tier at each close of the last RISK_LOOKBACK days, by
+    the user's own rules (engine/risk). Its own window, so every caller sees the same high."""
+    from .engine.risk import drawdown_tiers, unit_nav
+
+    cfg = settings_payload(s, user)
+    ctx = build_context(s, user, lookback_days=RISK_LOOKBACK)
+    pos = positions_payload(ctx, s, user)
+    net = pos["margin"]["net_asset"]
+    return net, pos["total_mv"], drawdown_tiers(unit_nav(ctx["pnl"], net), cfg["dd_cool"], cfg["dd_stop"], int(cfg["cool_days"]))
+
+
+def risk_payload(s: Session, user: User, env: dict | None = None) -> dict:
+    """The user's own risk rules applied to the account now: drawdown tier (engine/risk) and the limits
+    position sizing works with. `env` is the market environment (market_env_payload) when known."""
+    from .engine.risk import today_tier
+
+    cfg = settings_payload(s, user)
+    net, mv, tiers = account_tiers(s, user)
+    dd = today_tier(tiers)
+    on = bool((r := _rule(s, user, "DRAWDOWN_TIER")) and r.enabled)  # the cooling-off reminder is a rule the user can switch off
+    weak = bool(env and env.get("weak"))
+    return {
+        "net": round(net, 2),
+        "holdings_share": round(mv / net, 4) if net > 0 else None,  # market value / net assets now
+        "risk_pct": cfg["risk_per_trade"],
+        **dd,
+        "enabled": on,
+        "risk_mult": dd["risk_mult"] if on else 1.0,
+        "weak": weak,
+        "single_cap": cfg["cap_single_weak"] if weak else cfg["cap_single"],
+        "total_cap": cfg["cap_total_weak"] if weak else None,
+    }
+
+
+def position_size_payload(s: Session, user: User, buy: float, stop: float) -> dict:
+    from .engine.risk import position_size
+
+    r = risk_payload(s, user, market_env_cached(s, user))
+    z = position_size(r["net"], r["risk_pct"], r["risk_mult"], buy, stop, r["single_cap"])
+    after = (r["holdings_share"] or 0) + z["share_of_net"] if r["net"] > 0 else None
+    return {**z, "holdings_after": round(after, 4) if after is not None else None, "risk": r}
+
+
 def save_broker_margin(s: Session, user: User, liability: float, ratio: float) -> dict:
     """Anchor on the two figures every broker app shows: debt, and the maintenance ratio
     (= (cash + holdings) / debt). Cash is what is left of the total after today's holdings."""
@@ -683,14 +730,14 @@ def leaks_payload(ctx: dict, s: Session, user: User) -> dict:
         "disposition": leaks.disposition_effect([e for e in events if e["trade_date"] >= ctx["days"][0]] if ctx["days"] else events, book.close),
         "add_to_loser": leaks.add_to_loser(state),
         "tilt": leaks.tilt_index(events, ctx["pnl"]),
-        "deposits_after_drawdown": leaks.deposits_after_drawdown(ctx["pnl"]),
+        "deposits_after_drawdown": leaks.deposits_after_drawdown(ctx["pnl"], account_tiers(s, user)[2]),
         "sold_too_early": leaks.sold_too_early(events, ctx["days"], book.close),
     }
 
 
-def weekly_violations(ctx: dict, since: date) -> dict:
+def weekly_violations(ctx: dict, s: Session, user: User, since: date) -> dict:
     adds = [b for b in ctx["state"].buys if b.day >= since and b.is_add_to_loser]
-    deposits = [r for r in leaks.deposits_after_drawdown(ctx["pnl"])["items"] if r["day"] >= since.isoformat()]
+    deposits = [r for r in leaks.deposits_after_drawdown(ctx["pnl"], account_tiers(s, user)[2])["items"] if r["day"] >= since.isoformat()]
     wins_sold = [t for t in ctx["state"].round_trips if t.closed >= since and t.pnl > 0]
     return {
         "add_to_loser": [{"day": b.day.isoformat(), "code": b.code, "price": b.price, "avg_cost": round(b.avg_cost_before, 3)} for b in adds],
@@ -806,6 +853,72 @@ def market_history(s: Session) -> dict:
         ],
         "rotation": mood.rotation([(d, n, p) for d, n, p in rows], ROTATION_DAYS),
     }
+
+
+# ---------------------------------------------------------------- market environment (rule 4)
+
+ENV_KEYS = ("hs300_pe", "hs300", "cyb", "cn10y", "margin")
+ENV_YEARS = 6  # history kept: the stock-bond spread's percentile looks back five years
+ENV_EVERY = 3 * 3600  # seconds between downloads of the latest days of one series
+_env_fetched: dict[str, float] = {}
+_env_cache: dict[str, tuple[float, dict]] = {}
+
+
+def refresh_env(s: Session, force: bool = False) -> dict[str, int]:
+    """Download the environment series into env_days: the whole history the first time, the last few
+    weeks afterwards (the margin balance for a day arrives the next morning). Background jobs only."""
+    import time as _time
+
+    from .models import EnvDay
+
+    p = get_provider()
+    saved = {}
+    for key in ENV_KEYS:
+        if not force and _time.monotonic() - _env_fetched.get(key, -1e9) < ENV_EVERY:
+            continue
+        last = s.scalar(select(func.max(EnvDay.day)).where(EnvDay.key == key))
+        start = last - timedelta(days=30) if last else today_cn() - timedelta(days=365 * ENV_YEARS)
+        got = p.env_series(key, start) if hasattr(p, "env_series") else {}
+        if not got:
+            continue
+        _env_fetched[key] = _time.monotonic()
+        have = {r.day: r for r in s.scalars(select(EnvDay).where(EnvDay.key == key, EnvDay.day >= min(got)))}
+        for d, v in got.items():
+            if d in have:
+                have[d].value = v
+            else:
+                s.add(EnvDay(key=key, day=d, value=v))
+        saved[key] = len(got)
+    if saved:
+        s.flush()
+        _env_cache.clear()
+    return saved
+
+
+def market_env_payload(s: Session, user: User) -> dict:
+    """The environment card and the caps the user's rule 4 gives today, from what is saved (engine/env)."""
+    from .engine.env import environment
+    from .models import EnvDay
+
+    since = today_cn() - timedelta(days=365 * ENV_YEARS)
+    series: dict[str, dict] = {k: {} for k in ENV_KEYS}
+    for key, day, value in s.execute(select(EnvDay.key, EnvDay.day, EnvDay.value).where(EnvDay.day >= since)):
+        series.setdefault(key, {})[day] = value
+    mood_days = [{"day": d.day, "up": d.up, "down": d.down, "zt": d.zt, "dt": d.dt, "zb": d.zb, "max_streak": d.max_streak, "turnover": d.turnover}
+                 for d in s.scalars(select(MarketDay).where(MarketDay.day >= today_cn() - timedelta(days=365 * 3)).order_by(MarketDay.day))]
+    return environment(series, mood_days, settings_payload(s, user))
+
+
+def market_env_cached(s: Session, user: User) -> dict:
+    """market_env_payload, kept for a few minutes (it changes once a day; settings changes clear it)."""
+    import time as _time
+
+    hit = _env_cache.get("env")
+    if hit and _time.monotonic() - hit[0] < 300:
+        return hit[1]
+    env = market_env_payload(s, user)
+    _env_cache["env"] = (_time.monotonic(), env)
+    return env
 
 
 def _save_board_day(s: Session, day: date, boards: list[dict], level: str) -> None:
@@ -1148,9 +1261,31 @@ def review_get(s: Session, user: User, day: date) -> dict | None:
 
 # ---------------------------------------------------------------- user settings
 
-SETTING_DEFAULTS = {"margin_call": 1.3, "margin_rate": 0.0}  # margin_rate: yearly, 0 = not set
+SETTING_DEFAULTS = {
+    "margin_call": 1.3,
+    "margin_rate": 0.0,  # yearly, 0 = not set
+    # the user's own risk rules (conventional starting values, all editable on the settings page)
+    "risk_per_trade": 0.01,  # a stop-out loses at most this share of net assets
+    "cool_days": 20,  # trading days of cooling-off: no deposits, no averaging down, half the risk
+    "dd_stop": 0.20,  # drawdown at which only reducing is allowed, until back above dd_cool
+    "cap_single_weak": 0.15,  # ... when the market environment is weak
+    "cap_total_weak": 0.50,  # total holdings / net assets when the market environment is weak
+}
+SETTING_RANGES = {
+    "margin_rate": (0.0, 0.2, "融资年利率应在 0% 到 20% 之间"),
+    "risk_per_trade": (0.001, 0.05, "单笔风险应在 0.1% 到 5% 之间"),
+    "cool_days": (1, 120, "冷静期应在 1 到 120 个交易日之间"),
+    "dd_stop": (0.05, 0.8, "只减不加回撤线应在 5% 到 80% 之间"),
+    "cap_single_weak": (0.02, 1.0, "弱势单只上限应在 2% 到 100% 之间"),
+    "cap_total_weak": (0.05, 2.0, "弱势总仓位上限应在 5% 到 200% 之间"),
+}
 # Settings that are the same number as a push rule: one value, editable on the settings page or the alerts page.
-LINKED_RULES = {"daily_loss_pct": ("DAILY_DRAWDOWN_MAX", 0.02), "margin_warn": ("MAINT_RATIO_MIN", 1.5)}
+# cap_single (most of net assets in one stock) is the single-stock push line; in a weak market the
+# smaller cap_single_weak applies to plans instead.
+# dd_cool (drawdown that starts the cooling-off period) is the DRAWDOWN_TIER push rule; switching that rule
+# off switches the cooling-off reminders off (banner, halved risk).
+LINKED_RULES = {"daily_loss_pct": ("DAILY_DRAWDOWN_MAX", 0.02), "margin_warn": ("MAINT_RATIO_MIN", 1.5), "cap_single": ("POSITION_SHARE_MAX", 0.40),
+                "dd_cool": ("DRAWDOWN_TIER", 0.10)}
 # How gains and losses are coloured: "cn" = red up / green down (A-share), "intl" = green up / red down.
 COLOR_CONVENTIONS = ("cn", "intl")
 
@@ -1213,8 +1348,17 @@ def update_settings(s: Session, user: User, patch: dict) -> dict:
     for key in ("margin_warn", "margin_call"):
         if patch.get(key) is not None and not 1.0 < float(patch[key]) < 5.0:
             raise ValueError(f"{key} 应在 100% 到 500% 之间")
-    if patch.get("margin_rate") is not None and not 0.0 <= float(patch["margin_rate"]) <= 0.2:
-        raise ValueError("融资年利率应在 0% 到 20% 之间")
+    for key, (lo, hi, err) in SETTING_RANGES.items():
+        if patch.get(key) is not None and not lo <= float(patch[key]) <= hi:
+            raise ValueError(err)
+    if patch.get("cap_single") is not None and not 0.02 <= float(patch["cap_single"]) <= 1.0:
+        raise ValueError("单只上限应在 2% 到 100% 之间")
+    if patch.get("dd_cool") is not None and not 0.02 <= float(patch["dd_cool"]) <= 0.5:
+        raise ValueError("冷静期回撤线应在 2% 到 50% 之间")
+    if patch.get("dd_cool") is not None or patch.get("dd_stop") is not None:
+        now = settings_payload(s, user)
+        if float(patch.get("dd_stop") or now["dd_stop"]) <= float(patch.get("dd_cool") or now["dd_cool"]):
+            raise ValueError("只减不加的回撤线要比冷静期的大")
     for key in SETTING_DEFAULTS:
         if patch.get(key) is None:
             continue
@@ -1245,6 +1389,14 @@ def update_settings(s: Session, user: User, patch: dict) -> dict:
         rule = linked("margin_warn")
         rule.threshold = float(patch["margin_warn"])
         rule.note = f"维持担保比例不低于 {rule.threshold:.0%}"
+    if patch.get("dd_cool") is not None:
+        rule = linked("dd_cool")
+        rule.threshold = float(patch["dd_cool"])
+        rule.note = f"净资产距高点回撤 {rule.threshold:.0%} 进入冷静期"
+    if patch.get("cap_single") is not None:
+        rule = linked("cap_single")
+        rule.threshold = float(patch["cap_single"])
+        rule.note = f"单只股票不超过净资产 {rule.threshold:.0%}"
     if patch.get("daily_loss_pct") is not None or patch.get("daily_loss_enabled") is not None:
         rule = linked("daily_loss_pct")
         if patch.get("daily_loss_pct") is not None:
@@ -1256,4 +1408,5 @@ def update_settings(s: Session, user: User, patch: dict) -> dict:
         if patch.get("daily_loss_enabled") is not None:
             rule.enabled = bool(patch["daily_loss_enabled"])
     s.flush()
+    _env_cache.clear()  # the environment card shows the caps from these settings
     return settings_payload(s, user)

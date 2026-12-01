@@ -69,6 +69,11 @@ def refresh_prices(lookback_days: int = 400) -> bool:
             services.recheck_recent_bars(s)  # once per day: fix closes saved before their day was over
             services.build_context(s, user, lookback_days=lookback_days, live=False, fetch=True)
             services.backfill_history(s, user)  # the archive needs every stock ever traded
+        with session_scope() as s:
+            try:
+                services.refresh_env(s)  # market environment series (rule 4), at most every few hours each
+            except Exception:  # the environment card is optional; prices are not
+                log.exception("environment refresh failed")
         refresh_state["last_done"] = now_cn().isoformat(timespec="seconds")
         return True
     except Exception:
@@ -99,7 +104,12 @@ def check_alerts(force: bool = False) -> list[str]:
         codes += [r.code for r in s.scalars(select(AlertRule).where(AlertRule.user_id == user.id, AlertRule.code != ""))]
         quotes = get_provider().quotes(sorted(set(codes)))
         today_pnl = ctx["pnl"][-1]["pnl"] if ctx["pnl"] and ctx["pnl"][-1]["pnl"] is not None else 0.0
-        return evaluate(s, user, pos, today_pnl, quotes, now.date())
+        try:
+            risk = services.risk_payload(s, user, services.market_env_cached(s, user))
+        except Exception:  # the drawdown tier is one rule among several; the rest still run
+            log.warning("drawdown tier unavailable for alerts", exc_info=True)
+            risk = None
+        return evaluate(s, user, pos, today_pnl, quotes, now.date(), risk=risk)
 
 
 _market_lock = threading.Lock()
@@ -177,7 +187,7 @@ def weekly_report(send: bool = True) -> str:
         ctx = services.build_context(s, user, lookback_days=60, live=False)
         versus = services.versus_payload(ctx, "week")
         pos = services.positions_payload(ctx, s, user)
-        v = services.weekly_violations(ctx, monday)
+        v = services.weekly_violations(ctx, s, user, monday)
         conn = connections.load(s, user)
     m = pos["margin"]
     lines = [f"本周（{monday:%m-%d} 起）"]

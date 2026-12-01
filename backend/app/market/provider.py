@@ -56,6 +56,10 @@ class MarketProvider(Protocol):
     def industries(self, codes: list[str]) -> dict[str, str]:
         """Each share's second-level industry name (matches l2 board names)."""
 
+    def env_series(self, key: str, start: date) -> dict[date, float]:
+        """A daily market-environment series from `start`: hs300_pe, hs300, cyb (ChiNext), cn10y (10-year
+        yield, %), margin (market financing balance, yuan). See sources.ENV_SERIES."""
+
 
 class OfflineProvider:
     """No network. Uses only what is already cached in the database."""
@@ -92,8 +96,11 @@ class OfflineProvider:
     def industries(self, codes):
         return {}
 
+    def env_series(self, key, start):
+        return {}
 
-MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业"}
+
+MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境"}
 
 
 class AkshareProvider:
@@ -145,6 +152,9 @@ class AkshareProvider:
 
     def industries(self, codes: list[str]) -> dict[str, str]:
         return self.market["industries"](sorted(set(codes))) or {}
+
+    def env_series(self, key: str, start: date) -> dict[date, float]:
+        return self.market["env"](key, start) or {}
 
     def trading_days(self, start: date, end: date) -> list[date]:
         days = self.calendar(start, end)
@@ -356,6 +366,10 @@ class GuardedProvider:
             if got:
                 self.saved.put("industries", {c: v[1] for c, v in self.industry_cache.items()})
         return {c: self.industry_cache[c][1] for c in codes if c in self.industry_cache}
+
+    def env_series(self, key, start):
+        """Downloaded only by the background job (services.refresh_env), never during a page request."""
+        return self._call("env", lambda: self.inner.env_series(key, start), {}, timeout=self.history_timeout, slow=True)
 
     def daily_closes(self, code, start, end):
         return self._call("daily_closes", lambda: self.inner.daily_closes(code, start, end), {}, timeout=self.history_timeout, slow=True)

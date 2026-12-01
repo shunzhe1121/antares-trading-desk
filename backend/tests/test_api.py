@@ -419,6 +419,18 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
         assert c.put("/api/settings", json={"margin_rate": 0.25}).status_code == 400
         assert c.put("/api/settings", json={"margin_rate": 0.065}).json()["margin_rate"] == 0.065
 
+        # the user's own risk rules: single-trade risk, drawdown tiers, caps; the single-stock cap is the push rule
+        got = c.put("/api/settings", json={"risk_per_trade": 0.008, "dd_cool": 0.12, "dd_stop": 0.25, "cool_days": 15, "cap_single": 0.2,
+                                           "cap_single_weak": 0.12, "cap_total_weak": 0.6}).json()
+        assert (got["risk_per_trade"], got["dd_cool"], got["cool_days"], got["cap_single"]) == (0.008, 0.12, 15, 0.2)
+        assert any(r["kind"] == "POSITION_SHARE_MAX" and r["threshold"] == 0.2 for r in c.get("/api/rules").json()["rules"])
+        assert c.put("/api/settings", json={"dd_stop": 0.1}).status_code == 400  # must sit beyond the cooling line
+        assert c.put("/api/settings", json={"risk_per_trade": 0.2}).status_code == 400
+        r = c.get("/api/risk").json()
+        assert r["state"] in ("normal", "cooling", "reduce_only") and r["risk_pct"] == 0.008 and r["single_cap"] == 0.2
+        size = c.get("/api/risk/size", params={"buy": 10, "stop": 9}).json()
+        assert size["shares"] % 100 == 0 and size["budget"] == round(r["net"] * 0.008 * r["risk_mult"], 2)
+
         # a margin export without a code column: the user types the code on the page
         snap = {"as_of": days[-1].isoformat(), "account": {"total_asset": 30000, "total_liability": 0},
                 "trades": [{"accountType": "1", "stockCode": "", "stockName": "某某ETF", "entryPrice": "1.5", "entryCount": "1000",

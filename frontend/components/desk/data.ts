@@ -9,7 +9,21 @@ export type StockFocus = { code: string; name: string; avg_cost: number | null; 
 export type AlertEvent = { at: string; message: string; pushed: boolean };
 
 /** User-set limits, saved on the settings page. These defaults show until the API answers. */
-export type Limits = { daily_loss_pct: number; daily_loss_enabled: boolean; margin_warn: number; margin_call: number; margin_rate?: number };
+export type Limits = {
+  daily_loss_pct: number;
+  daily_loss_enabled: boolean;
+  margin_warn: number;
+  margin_call: number;
+  margin_rate?: number;
+  // the user's own risk rules (services.SETTING_DEFAULTS); cap_single is also the single-stock push line
+  risk_per_trade?: number;
+  dd_cool?: number;
+  cool_days?: number;
+  dd_stop?: number;
+  cap_single?: number;
+  cap_single_weak?: number;
+  cap_total_weak?: number;
+};
 export const DEFAULT_LIMITS: Limits = { daily_loss_pct: 0.02, daily_loss_enabled: true, margin_warn: 1.5, margin_call: 1.3 };
 
 export function useDesk() {

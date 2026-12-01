@@ -99,6 +99,17 @@ class MarketDay(Base):
     max_streak: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class EnvDay(Base):
+    """One day of a market-environment series (shared market data): see market/sources.ENV_SERIES for keys."""
+
+    __tablename__ = "env_days"
+    __table_args__ = (UniqueConstraint("key", "day"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(16), index=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    value: Mapped[float] = mapped_column(Float)
+
+
 class BoardDay(Base):
     """One sector board's change on one trading day, for the rotation view (shared market data)."""
 

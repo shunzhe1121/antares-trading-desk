@@ -145,10 +145,10 @@ def eastmoney_quotes(codes: list[str]) -> dict[str, dict]:
     if not codes:
         return {}
     secids = ",".join(f"{1 if market_of(c) == 'sh' else 0}.{c}" for c in codes)
-    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f18", secids=secids)
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f18,f5", secids=secids)
     out = {}
     for row in ((r.json().get("data") or {}).get("diff") or []):
-        if q := _quote(row.get("f2"), row.get("f18"), row.get("f14")):
+        if q := _quote(row.get("f2"), row.get("f18"), row.get("f14"), row.get("f5")):
             out[str(row.get("f12"))] = q
     return out
 
@@ -163,16 +163,17 @@ def tencent_quotes(codes: list[str]) -> dict[str, dict]:
         if '="' not in line:
             continue
         f = line.split('="', 1)[1].rstrip('"\n ').split("~")
-        if len(f) > 4 and (q := _quote(f[3], f[4], f[1])):
+        if len(f) > 4 and (q := _quote(f[3], f[4], f[1], f[6] if len(f) > 6 else None)):
             out[f[2]] = q
     return out
 
 
-def _quote(price, prev, name) -> dict | None:
+def _quote(price, prev, name, volume=None) -> dict | None:
+    """`volume` (shares or lots, 0 = nothing traded yet today) tells a suspended share apart in the session."""
     p, pc = _num(price), _num(prev)
     if p is None:
         return None
-    return {"price": p, "prev_close": pc or p, "pct": (p / pc - 1) if pc else 0.0, "name": name or ""}
+    return {"price": p, "prev_close": pc or p, "pct": (p / pc - 1) if pc else 0.0, "name": name or "", "volume": _float(volume)}
 
 
 # ------------------------------------------------------------------ market-wide (indices, breadth, limit pools, boards)
@@ -370,6 +371,58 @@ def em_industries(codes: list[str]) -> dict[str, str]:
     return {str(x.get("f12")): x["f100"] for x in ((r.json().get("data") or {}).get("diff") or []) if x.get("f100") not in (None, "", "-")}
 
 
+# ------------------------------------------------------------------ market environment (daily series)
+# Every function returns {date: value} from `start` on. CSI 300's P/E and closes come from the index
+# company itself; 10-year yield and the market's margin balance from Eastmoney's data centre, which pages.
+
+EM_DATA = "https://datacenter-web.eastmoney.com/api/data/v1/get"
+
+
+def csindex_perf(code: str, start: date, field: str) -> dict[date, float]:
+    """field: close or peg (the index's P/E)."""
+    r = _get("https://www.csindex.com.cn/csindex-home/perf/index-perf", indexCode=code, startDate=f"{start:%Y%m%d}", endDate=f"{today_cn():%Y%m%d}")
+    out = {}
+    for row in r.json().get("data") or []:
+        v = _num(row.get(field))
+        if v is not None:
+            out[date(int(row["tradeDate"][:4]), int(row["tradeDate"][4:6]), int(row["tradeDate"][6:8]))] = v
+    return out
+
+
+def _em_data(report: str, date_col: str, value_col: str, start: date, pages: int = 20) -> dict[date, float]:
+    out: dict[date, float] = {}
+    for page in range(1, pages + 1):
+        r = _get(EM_DATA, headers=EM_HEADERS, reportName=report, columns=f"{date_col},{value_col}", sortColumns=date_col, sortTypes=-1,
+                 pageSize=500, pageNumber=page, filter=f"({date_col}>='{start:%Y-%m-%d}')")
+        res = r.json().get("result") or {}
+        for row in res.get("data") or []:
+            v = _float(row.get(value_col))
+            if v is not None:
+                out[date.fromisoformat(str(row[date_col])[:10])] = v
+        if page >= (res.get("pages") or 0):
+            break
+    return out
+
+
+def em_bond_10y(start: date) -> dict[date, float]:
+    """China 10-year government bond yield, in percent."""
+    return _em_data("RPTA_WEB_TREASURYYIELD", "SOLAR_DATE", "EMM00166469", start)
+
+
+def em_margin_balance(start: date) -> dict[date, float]:
+    """Financing balance of the whole A-share market (Shanghai + Shenzhen + Beijing), in yuan."""
+    return _em_data("RPTA_RZRQ_LSHJ", "DIM_DATE", "RZYE", start)
+
+
+ENV_SERIES = {
+    "hs300_pe": lambda start: csindex_perf("000300", start, "peg"),
+    "hs300": lambda start: csindex_perf("000300", start, "close"),
+    "cyb": lambda start: tencent_daily("399006", start, today_cn()) or eastmoney_daily("399006", start, today_cn()),
+    "cn10y": em_bond_10y,
+    "margin": em_margin_balance,
+}
+
+
 # ------------------------------------------------------------------ chain
 
 class Source:
@@ -438,4 +491,5 @@ def market_chains() -> dict[str, Chain]:
         "boards": Chain([Source("东方财富", em_boards), Source("新浪", sina_boards)], cooldown=120.0),
         "board_history": Chain([Source("东方财富", em_board_history)]),
         "industries": Chain([Source("东方财富", em_industries)]),
+        "env": Chain([Source("中证指数 / 东方财富", lambda key, start: ENV_SERIES[key](start))]),
     }

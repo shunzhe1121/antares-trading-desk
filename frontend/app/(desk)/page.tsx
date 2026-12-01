@@ -7,6 +7,7 @@ import Contribution from "@/components/desk/Contribution";
 import { pctText, signedYuan, useDesk } from "@/components/desk/data";
 import { AlertFeed, HoldingList, MarginRuler, MiniStar, RiskBudget } from "@/components/desk/Instruments";
 import { Brand, FocusPanel, Panel } from "@/components/desk/Shell";
+import RiskBanner from "@/components/desk/RiskBanner";
 import StarStage from "@/components/desk/StarStage";
 import HeldSectors from "@/components/market/HeldSectors";
 import MarketBand from "@/components/market/MarketBand";
@@ -49,7 +50,7 @@ export default function Today() {
   const line = "border-[#F2F2EE]/[.08]";
 
   return (
-    <div className="bg-[radial-gradient(70%_50%_at_50%_0%,#101010_0%,#000_70%)] lg:grid lg:h-svh lg:min-h-[760px] lg:grid-rows-[84px_40px_minmax(0,1fr)] lg:overflow-hidden">
+    <div className="bg-[radial-gradient(70%_50%_at_50%_0%,#101010_0%,#000_70%)] lg:grid lg:h-svh lg:min-h-[760px] lg:grid-rows-[84px_auto_40px_minmax(0,1fr)] lg:overflow-hidden">
       <header className={`flex flex-wrap items-center gap-x-9 gap-y-4 border-b px-5 py-4 lg:flex-nowrap lg:px-6 lg:py-0 ${line}`}>
         <Brand asOf={d.dash?.as_of} warming={d.warming} />
         <div className="flex shrink-0 items-center gap-4">
@@ -75,6 +76,9 @@ export default function Today() {
           <MarginRuler margin={d.margin} mv={d.totalMv} limits={d.limits} />
         </div>
       </header>
+      <div>
+        <RiskBanner coolAt={d.limits.dd_cool} />
+      </div>
       <div className={`h-[40px] border-b ${line}`}>
         <MarketBand />
       </div>

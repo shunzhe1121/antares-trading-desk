@@ -177,13 +177,53 @@ export type ConnectionsState = {
 
 /* ---------------------------------------------------------------- review: habits (/api/leaks) */
 
+/** [ISO day, value] */
+export type Pt = [string, number];
+type Trend = { now: number | null; ma: number | null; above: boolean | null; series: Pt[]; ma_series: Pt[] };
+/** The market environment card (engine/env.environment): rule 4's conditions and caps, and context readings. */
+export type MarketEnv = {
+  as_of: string | null;
+  tier: "weak" | "neutral" | "strong";
+  weak: boolean;
+  conditions: { key: string; hit: boolean; known: boolean }[];
+  caps: { single: number; total: number | null };
+  spread: { now: number | null; percentile: number | null; pe: number | null; y10: number | null; series: Pt[] };
+  cyb: Trend;
+  hs300: Trend;
+  relative: { change20: number | null; series: Pt[] };
+  margin: { now: number | null; change5: number | null; change20: number | null; falling: boolean | null; series: Pt[] };
+  temperature: { now: number | null; series: Pt[] };
+  turnover: { now: number | null; ratio20: number | null; series: Pt[] };
+};
+
+export type DrawdownState = "normal" | "cooling" | "reduce_only";
+/** The user's own risk rules applied to the account now (services.risk_payload). */
+export type Risk = {
+  net: number;
+  holdings_share: number | null;
+  risk_pct: number;
+  state: DrawdownState;
+  drawdown: number;
+  peak_day: string | null;
+  days_left: number;
+  prev_state: DrawdownState;
+  /** the cooling-off push rule is on; off means no banner and no halved risk */
+  enabled: boolean;
+  risk_mult: number;
+  weak: boolean;
+  single_cap: number;
+  total_cap: number | null;
+};
+/** Shares for a plan (engine/risk.position_size), with the rules it was sized by. */
+export type PositionSize = { budget: number; shares: number; cost: number; share_of_net: number; capped: boolean; holdings_after: number | null; risk: Risk };
+
 export type LeakBucket = { bucket: string; count: number; win_rate: number; avg_win: number; avg_loss: number; payoff_ratio: number | null; expectancy: number; total_pnl: number };
 export type Leaks = {
   trade_stats: { overall: Omit<LeakBucket, "bucket">; by_hold_days: LeakBucket[]; worst: { code: string; name: string; closed: string; pnl: number; ret: number }[] };
   disposition: { pgr: number | null; plr: number | null; disposition: number | null };
   add_to_loser: { buys: number; adds_below_cost: number; rate_of_all_buys: number | null; recent: { day: string; code: string; price: number; avg_cost: number }[] };
   tilt: { avg_buy_after_loss: number; avg_buy_after_win: number; ratio: number | null };
-  deposits_after_drawdown: { count: number; items: { day: string; amount: number }[] };
+  deposits_after_drawdown: { count: number; items: { day: string; amount: number; drawdown: number; state: DrawdownState }[] };
   sold_too_early: { horizon_days: number; sells: number; median_move_after_sell: number | null; share_rose_more_than_5pct: number | null };
   /** Closed rounds with each habit tag against those without (engine/review.tag_stats). */
   habit_tags: { tag: string; rounds: number; win_rate: number | null; pnl: number; avg: number | null; other_rounds: number; other_win_rate: number | null; other_avg: number | null; gap: number | null }[];

@@ -26,7 +26,8 @@ export function PageHead({ title, children }: { title: string; children?: ReactN
 
 /** A small ⓘ that shows a definition on hover, focus or tap. For terms a reader may not know; the
  *  interface itself is never explained in prose. */
-export function Help({ children, className }: { children: ReactNode; className?: string }) {
+/** ⓘ that shows its text on hover or tap. `align="right"` opens the text leftwards, for an ⓘ in a right corner. */
+export function Help({ children, className, align = "left" }: { children: ReactNode; className?: string; align?: "left" | "right" }) {
   const [open, setOpen] = useState(false);
   return (
     <span className={clsx("relative inline-flex align-middle", className)} onMouseEnter={() => setOpen(true)} onMouseLeave={() => setOpen(false)}>
@@ -42,7 +43,13 @@ export function Help({ children, className }: { children: ReactNode; className?:
         <Info className="size-[14px]" />
       </button>
       {open && (
-        <span role="tooltip" className="absolute left-0 top-full z-30 mt-2 w-max max-w-[300px] rounded-[10px] border border-line-2 bg-black/95 px-3 py-2 text-[12px] font-[400] leading-5 text-ink-2 shadow-[0_12px_40px_rgba(0,0,0,.6)]">
+        <span
+          role="tooltip"
+          className={clsx(
+            "absolute top-full z-30 mt-2 w-max max-w-[300px] rounded-[10px] border border-line-2 bg-black/95 px-3 py-2 text-[12px] font-[400] leading-5 text-ink-2 shadow-[0_12px_40px_rgba(0,0,0,.6)]",
+            align === "right" ? "right-0" : "left-0",
+          )}
+        >
           {children}
         </span>
       )}

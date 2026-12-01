@@ -198,6 +198,26 @@ class DemoProvider:
     def industries(self, codes):
         return {c: STOCKS[c][2] for c in codes if c in STOCKS and STOCKS[c][2]}
 
+    def env_series(self, key, start):
+        """Invented environment series over the demo's days: valuation and yield drift slowly, the margin
+        balance follows the market, ChiNext and CSI 300 are the demo's own index walks."""
+        if key in ("cyb", "hs300"):
+            series = self.m.index_closes["399006" if key == "cyb" else "000300"]
+            return {d: v for d, v in series.items() if d >= start}
+        r = _rng("env", key)
+        out, v = {}, {"hs300_pe": 12.5, "cn10y": 2.1, "margin": 1.85e12}[key]
+        for d in self.m.days:
+            move = self._day_move(d)
+            if key == "hs300_pe":
+                v *= 1 + move + r.gauss(0, 0.002)
+            elif key == "cn10y":
+                v = max(1.5, v + r.gauss(0, 0.01) - move * 0.5)
+            else:
+                v *= 1 + move * 0.8 + r.gauss(0, 0.002)
+            if d >= start:
+                out[d] = round(v, 4)
+        return out
+
 
 # ------------------------------------------------------------ the demo trader
 

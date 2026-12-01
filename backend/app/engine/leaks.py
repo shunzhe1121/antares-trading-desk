@@ -130,16 +130,16 @@ def tilt_index(events: list[dict], pnl_rows: list[dict]) -> dict:
     return {"avg_buy_after_loss": round(al, 2), "avg_buy_after_win": round(aw, 2), "ratio": round(al / aw, 3) if aw else None}
 
 
-def deposits_after_drawdown(pnl_rows: list[dict], window: int = 20, threshold: float = 0.10) -> dict:
-    """Flag deposits made while the trailing `window`-day P&L is worse than -threshold of market value."""
-    flagged = []
-    for i, r in enumerate(pnl_rows):
-        if r["transfer"] <= 0:
-            continue
-        past = [x["pnl"] or 0.0 for x in pnl_rows[max(0, i - window):i]]
-        base = max((x["mv"] for x in pnl_rows[max(0, i - window):i]), default=0.0)
-        if base > 0 and sum(past) / base < -threshold:
-            flagged.append({"day": r["day"].isoformat(), "amount": round(r["transfer"], 2), "trailing_pnl": round(sum(past), 2)})
+def deposits_after_drawdown(pnl_rows: list[dict], tiers: list[dict]) -> dict:
+    """Deposits made while the account was in a drawdown tier (engine/risk.drawdown_tiers) at the previous
+    close: the cooling-off and reduce-only periods, when the user's own rule is to put no money in."""
+    state_at = {t["day"]: t for t in tiers}
+    flagged, prev = [], None
+    for r in pnl_rows:
+        t = state_at.get(prev) if prev else None
+        if r["transfer"] > 0 and t and t["state"] != "normal":
+            flagged.append({"day": r["day"].isoformat(), "amount": round(r["transfer"], 2), "drawdown": t["drawdown"], "state": t["state"]})
+        prev = r["day"]
     return {"count": len(flagged), "items": flagged}
 
 

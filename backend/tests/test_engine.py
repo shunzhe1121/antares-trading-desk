@@ -481,3 +481,29 @@ def test_disposition_counts_the_same_as_replaying_each_sell_day():
                 pg, pl = pg + gain, pl + (not gain)
     de = leaks.disposition_effect(events, close)
     assert de["sample"] == {"realized_gains": rg, "realized_losses": rl, "paper_gains": pg, "paper_losses": pl}
+
+
+def test_environment_sources_parse_the_real_shapes(monkeypatch):
+    """Shapes as the sites answered on 2026-12-01 (values shortened)."""
+    from datetime import date
+
+    from app.market import sources
+
+    pages = []
+
+    def fake_get(url, params=None, **kw):
+        if "csindex" in url:
+            assert params["indexCode"] == "000300"
+            return _Resp({"code": "200", "data": [{"tradeDate": "20261127", "close": 4063.06, "peg": 13.27}, {"tradeDate": "20261130", "close": 4114.32, "peg": 13.37}]})
+        if "datacenter" in url:
+            pages.append(params["pageNumber"])
+            if params["reportName"] == "RPTA_RZRQ_LSHJ":
+                rows = [{"DIM_DATE": "2026-11-30 00:00:00", "RZYE": 2171516822306}] if params["pageNumber"] == 1 else [{"DIM_DATE": "2026-11-27 00:00:00", "RZYE": 2114251899756}]
+                return _Resp({"result": {"pages": 2, "data": rows}})
+            return _Resp({"result": {"pages": 1, "data": [{"SOLAR_DATE": "2026-11-30 00:00:00", "EMM00166469": 2.0706}]}})
+        raise AssertionError(url)
+
+    monkeypatch.setattr(sources.httpx, "get", fake_get)
+    assert sources.ENV_SERIES["hs300_pe"](date(2026, 11, 20)) == {date(2026, 11, 27): 13.27, date(2026, 11, 30): 13.37}
+    assert sources.ENV_SERIES["cn10y"](date(2026, 11, 20)) == {date(2026, 11, 30): 2.0706}
+    assert sources.ENV_SERIES["margin"](date(2026, 11, 20))[date(2026, 11, 27)] == 2114251899756 and pages[-2:] == [1, 2]
