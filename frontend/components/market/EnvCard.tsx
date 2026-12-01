@@ -167,6 +167,38 @@ export default function EnvCard() {
           main={cut(e.temperature.series)}
           height={70}
         />
+        <Chart
+          title={t("全市场估值")}
+          help={t("中证全指（几乎全部 A 股）的市盈率，分位是它在近 5 年里的位置。沪深300 只看大盘股，这张看整个市场贵不贵。只作参考，不影响上限。")}
+          value={e.valuation.now !== null ? t("{v} 倍", { v: e.valuation.now.toFixed(1) }) : "—"}
+          sub={e.valuation.percentile !== null ? t("近 5 年 {p} 分位", { p: plainPct(e.valuation.percentile) }) : undefined}
+          main={cut(e.valuation.series)}
+          height={70}
+        />
+        <Chart
+          title={t("融资拥挤度")}
+          help={t("融资余额占流通市值的比例：借来的钱在市场里占多大。分位是它在近 1 年里的位置，越高越拥挤，下跌时被动卖出的压力越大。只作参考，不影响上限。")}
+          value={e.crowding.now !== null ? `${e.crowding.now.toFixed(2)}%` : "—"}
+          sub={e.crowding.percentile !== null ? t("近 1 年 {p} 分位", { p: plainPct(e.crowding.percentile) }) : undefined}
+          main={cut(e.crowding.series)}
+          height={70}
+        />
+        <Chart
+          title={t("中美 10 年利差")}
+          help={t("中国 10 年期国债收益率减美国的，单位是百分点。越往下，人民币资产的利息相对越低，外资流出和汇率的压力通常越大。只作参考，不影响上限。")}
+          value={e.rate_gap.now !== null ? t("{v} 点", { v: e.rate_gap.now.toFixed(2) }) : "—"}
+          sub={e.rate_gap.cn !== null && e.rate_gap.us !== null ? t("中国 {c}% · 美国 {u}%", { c: e.rate_gap.cn.toFixed(2), u: e.rate_gap.us.toFixed(2) }) : undefined}
+          main={cut(e.rate_gap.series)}
+          height={70}
+        />
+        <Chart
+          title={t("全市场换手率")}
+          help={t("每天全 A 股成交额占流通市值的比例，反映交易热度。分位是它在近 5 年里的位置：很高说明交投过热，很低说明冷清。只作参考，不影响上限。")}
+          value={e.turnover_rate.now !== null ? `${e.turnover_rate.now.toFixed(2)}%` : "—"}
+          sub={e.turnover_rate.percentile !== null ? t("近 5 年 {p} 分位", { p: plainPct(e.turnover_rate.percentile) }) : undefined}
+          main={cut(e.turnover_rate.series)}
+          height={70}
+        />
       </div>
     </div>
   );

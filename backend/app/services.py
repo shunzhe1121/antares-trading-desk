@@ -8,7 +8,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import event as sa_event, func, select
+from sqlalchemy import delete, event as sa_event, func, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -857,7 +857,7 @@ def market_history(s: Session) -> dict:
 
 # ---------------------------------------------------------------- market environment (rule 4)
 
-ENV_KEYS = ("hs300_pe", "hs300", "cyb", "cn10y", "margin")
+ENV_KEYS = ("hs300_pe", "hs300", "all_pe", "all_amount", "cyb", "bond_cn10", "bond_us10", "margin", "margin_share", "float_mv")
 ENV_YEARS = 6  # history kept: the stock-bond spread's percentile looks back five years
 ENV_EVERY = 3 * 3600  # seconds between downloads of the latest days of one series
 _env_fetched: dict[str, float] = {}
@@ -873,6 +873,8 @@ def refresh_env(s: Session, force: bool = False) -> dict[str, int]:
 
     p = get_provider()
     saved = {}
+    # a series that is no longer kept (renamed, or read from the wrong column before) goes
+    s.execute(delete(EnvDay).where(EnvDay.key.not_in(ENV_KEYS)))
     for key in ENV_KEYS:
         if not force and _time.monotonic() - _env_fetched.get(key, -1e9) < ENV_EVERY:
             continue

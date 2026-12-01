@@ -16,6 +16,8 @@ dependencies = [
     "python-multipart>=0.0.9",
     "cryptography>=42",
     "tzdata",  # exchange time zones on systems without a zone database (Windows, slim images)
+    "openpyxl>=3.1",  # broker statements saved as real .xlsx
+    "xlrd>=2.0",  # ... or as old binary .xls
 ]
 
 [project.optional-dependencies]

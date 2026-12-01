@@ -194,6 +194,14 @@ export type MarketEnv = {
   margin: { now: number | null; change5: number | null; change20: number | null; falling: boolean | null; series: Pt[] };
   temperature: { now: number | null; series: Pt[] };
   turnover: { now: number | null; ratio20: number | null; series: Pt[] };
+  /** 中证全指 P/E, percentile over five years */
+  valuation: { now: number | null; percentile: number | null; series: Pt[] };
+  /** financing balance / float market value (percent), percentile over one year */
+  crowding: { now: number | null; percentile: number | null; series: Pt[] };
+  /** China − US 10-year yield (percentage points) */
+  rate_gap: { now: number | null; cn: number | null; us: number | null; series: Pt[] };
+  /** whole-market turnover / float market value (percent), percentile over five years */
+  turnover_rate: { now: number | null; percentile: number | null; series: Pt[] };
 };
 
 export type DrawdownState = "normal" | "cooling" | "reduce_only";

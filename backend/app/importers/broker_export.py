@@ -64,20 +64,51 @@ def classify(op: str, cash_delta: float) -> str:
     return "IGNORE"
 
 
-def read_table(data: bytes) -> pd.DataFrame:
-    for enc in ("gbk", "utf-8-sig", "utf-8"):
+XLSX_MAGIC, XLS_MAGIC = b"PK", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+
+
+def _decode(data: bytes) -> str:
+    """UTF-8 first: it is strict, so GBK bytes fail it, while UTF-8 bytes often 'succeed' as GBK and turn
+    into garbled column names. GB18030 covers GBK and the rare characters GBK lacks."""
+    for enc in ("utf-8-sig", "gb18030"):
         try:
-            text = data.decode(enc)
-            break
+            return data.decode(enc)
         except UnicodeDecodeError:
             continue
+    raise ValueError("无法识别文件编码")
+
+
+def read_table(data: bytes) -> pd.DataFrame:
+    """A statement as a table of strings, from tab/comma text (most brokers, often named .xls) or a real
+    Excel file (.xlsx, or old binary .xls). Title lines above the header row are skipped: the header is the
+    first row that names a date column."""
+    if data[:2] == XLSX_MAGIC or data[:8] == XLS_MAGIC:
+        raw = pd.read_excel(io.BytesIO(data), header=None, dtype=str, engine="openpyxl" if data[:2] == XLSX_MAGIC else "xlrd")
     else:
-        raise ValueError("无法识别文件编码")
-    sep = "\t" if text.count("\t") > text.count(",") else ","
-    df = pd.read_csv(io.StringIO(text), sep=sep, dtype=str)
-    df.columns = [str(c).strip() for c in df.columns]
-    df = df.loc[:, [c for c in df.columns if not c.startswith("Unnamed")]]
-    return df.apply(lambda s: s.str.strip())
+        text = _decode(data)
+        sep = "\t" if text.count("\t") > text.count(",") else ","
+        width = max(len(line.split(sep)) for line in text.splitlines() if line.strip())
+        raw = pd.read_csv(io.StringIO(text), sep=sep, dtype=str, header=None, names=range(width), skip_blank_lines=True)
+    raw = raw.fillna("")
+    dates = set(COLUMN_ALIASES["date"])
+    head = next((i for i in range(min(len(raw), 30)) if dates & {str(v).strip() for v in raw.iloc[i]}), 0)
+    df = raw.iloc[head + 1:].reset_index(drop=True)
+    df.columns = [str(c).strip() for c in raw.iloc[head]]
+    df = df.loc[:, [c for c in df.columns if c and not c.startswith("Unnamed")]]
+    df = df.loc[:, ~df.columns.duplicated()]
+    return df.apply(lambda col: col.astype(str).str.strip())
+
+
+def _day(v) -> str:
+    """YYYYMMDD from 20260302, 2026-03-02, 2026/3/2 or an Excel date ("2026-03-02 00:00:00"); "" otherwise."""
+    m = re.match(r"\s*(\d{4})[-/.]?(\d{1,2})[-/.]?(\d{1,2})(?:\D|$)", str(v))
+    return f"{m[1]}{int(m[2]):02d}{int(m[3]):02d}" if m else ""
+
+
+def _code(v) -> str:
+    """Six-digit security code; Excel keeps codes as numbers, so 651 or 651.0 is 000651."""
+    m = re.fullmatch(r"(\d{1,6})(?:\.0+)?", str(v).strip())
+    return m[1].zfill(6) if m else ""
 
 
 def parse_broker_export(source: Path | bytes, account_label: str = "", source_name: str = "") -> list[NormalizedRow]:
@@ -89,6 +120,7 @@ def parse_broker_export(source: Path | bytes, account_label: str = "", source_na
     if not c["date"] or not c["op"]:
         raise ValueError(f"缺少日期或业务类型列：{cols}")
 
+    df[c["date"]] = df[c["date"]].map(_day)
     # Exports are usually newest-first; flip to chronological order so `seq` reflects real order.
     dates = [d for d in df[c["date"]].astype(str) if re.fullmatch(r"\d{8}", d)]
     desc = sum(a > b for a, b in zip(dates, dates[1:]))
@@ -122,8 +154,7 @@ def parse_broker_export(source: Path | bytes, account_label: str = "", source_na
             cash = 0.0
         elif kind in ("BUY", "SELL") and price == 0 and amount == 0:
             continue  # subscription orders (e.g. convertible-bond 申购) that did not fill
-        code = str(r[c["code"]]) if c["code"] else ""
-        code = code if re.fullmatch(r"\d{6}", code or "") else ""
+        code = _code(r[c["code"]]) if c["code"] else ""
         rows.append(
             NormalizedRow(
                 trade_date=datetime.strptime(raw_date, "%Y%m%d").date(),

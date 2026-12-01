@@ -493,17 +493,22 @@ def test_environment_sources_parse_the_real_shapes(monkeypatch):
 
     def fake_get(url, params=None, **kw):
         if "csindex" in url:
-            assert params["indexCode"] == "000300"
-            return _Resp({"code": "200", "data": [{"tradeDate": "20261127", "close": 4063.06, "peg": 13.27}, {"tradeDate": "20261130", "close": 4114.32, "peg": 13.37}]})
+            assert params["indexCode"] in ("000300", "000985")
+            return _Resp({"code": "200", "data": [{"tradeDate": "20261127", "close": 4063.06, "peg": 13.27, "tradingValue": 9000.5},
+                                                  {"tradeDate": "20261130", "close": 4114.32, "peg": 13.37, "tradingValue": 10874.34}]})
         if "datacenter" in url:
             pages.append(params["pageNumber"])
             if params["reportName"] == "RPTA_RZRQ_LSHJ":
                 rows = [{"DIM_DATE": "2026-11-30 00:00:00", "RZYE": 2171516822306}] if params["pageNumber"] == 1 else [{"DIM_DATE": "2026-11-27 00:00:00", "RZYE": 2114251899756}]
                 return _Resp({"result": {"pages": 2, "data": rows}})
-            return _Resp({"result": {"pages": 1, "data": [{"SOLAR_DATE": "2026-11-30 00:00:00", "EMM00166469": 2.0706}]}})
+            col = params["columns"].split(",")[1]
+            return _Resp({"result": {"pages": 1, "data": [{"SOLAR_DATE": "2026-11-30 00:00:00", col: {"EMM00166466": 1.584, "EMG00001310": 4.93}[col]}]}})
         raise AssertionError(url)
 
     monkeypatch.setattr(sources.httpx, "get", fake_get)
     assert sources.ENV_SERIES["hs300_pe"](date(2026, 11, 20)) == {date(2026, 11, 27): 13.27, date(2026, 11, 30): 13.37}
-    assert sources.ENV_SERIES["cn10y"](date(2026, 11, 20)) == {date(2026, 11, 30): 2.0706}
+    assert sources.ENV_SERIES["all_amount"](date(2026, 11, 20))[date(2026, 11, 30)] == 10874.34 * 1e8
+    # 10-year columns, not the 30-year one (EMM00166469) that sits next to them
+    assert sources.ENV_SERIES["bond_cn10"](date(2026, 11, 20)) == {date(2026, 11, 30): 1.584}
+    assert sources.ENV_SERIES["bond_us10"](date(2026, 11, 20)) == {date(2026, 11, 30): 4.93}
     assert sources.ENV_SERIES["margin"](date(2026, 11, 20))[date(2026, 11, 27)] == 2114251899756 and pages[-2:] == [1, 2]

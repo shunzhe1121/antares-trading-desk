@@ -379,7 +379,7 @@ EM_DATA = "https://datacenter-web.eastmoney.com/api/data/v1/get"
 
 
 def csindex_perf(code: str, start: date, field: str) -> dict[date, float]:
-    """field: close or peg (the index's P/E)."""
+    """field: close, peg (the index's P/E) or tradingValue (turnover, 亿元)."""
     r = _get("https://www.csindex.com.cn/csindex-home/perf/index-perf", indexCode=code, startDate=f"{start:%Y%m%d}", endDate=f"{today_cn():%Y%m%d}")
     out = {}
     for row in r.json().get("data") or []:
@@ -404,22 +404,32 @@ def _em_data(report: str, date_col: str, value_col: str, start: date, pages: int
     return out
 
 
-def em_bond_10y(start: date) -> dict[date, float]:
-    """China 10-year government bond yield, in percent."""
-    return _em_data("RPTA_WEB_TREASURYYIELD", "SOLAR_DATE", "EMM00166469", start)
+# Columns of RPTA_WEB_TREASURYYIELD: EMM00588704 / 166462 / 166466 / 166469 = China 2 / 5 / 10 / 30 years,
+# EMG00001306 / 1308 / 1310 / 1312 = US 2 / 5 / 10 / 30 years (percent).
+BOND_CN10, BOND_US10 = "EMM00166466", "EMG00001310"
 
 
-def em_margin_balance(start: date) -> dict[date, float]:
-    """Financing balance of the whole A-share market (Shanghai + Shenzhen + Beijing), in yuan."""
-    return _em_data("RPTA_RZRQ_LSHJ", "DIM_DATE", "RZYE", start)
+def em_treasury(column: str, start: date) -> dict[date, float]:
+    return _em_data("RPTA_WEB_TREASURYYIELD", "SOLAR_DATE", column, start)
+
+
+def em_margin(column: str, start: date) -> dict[date, float]:
+    """The whole A-share market's margin summary: RZYE financing balance (yuan), RZYEZB financing balance /
+    float market value (percent), LTSZ float market value (yuan)."""
+    return _em_data("RPTA_RZRQ_LSHJ", "DIM_DATE", column, start)
 
 
 ENV_SERIES = {
     "hs300_pe": lambda start: csindex_perf("000300", start, "peg"),
     "hs300": lambda start: csindex_perf("000300", start, "close"),
+    "all_pe": lambda start: csindex_perf("000985", start, "peg"),  # 中证全指: the whole market
+    "all_amount": lambda start: {d: v * 1e8 for d, v in csindex_perf("000985", start, "tradingValue").items()},
     "cyb": lambda start: tencent_daily("399006", start, today_cn()) or eastmoney_daily("399006", start, today_cn()),
-    "cn10y": em_bond_10y,
-    "margin": em_margin_balance,
+    "bond_cn10": lambda start: em_treasury(BOND_CN10, start),
+    "bond_us10": lambda start: em_treasury(BOND_US10, start),
+    "margin": lambda start: em_margin("RZYE", start),
+    "margin_share": lambda start: em_margin("RZYEZB", start),
+    "float_mv": lambda start: em_margin("LTSZ", start),
 }
 
 

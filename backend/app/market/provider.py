@@ -57,8 +57,8 @@ class MarketProvider(Protocol):
         """Each share's second-level industry name (matches l2 board names)."""
 
     def env_series(self, key: str, start: date) -> dict[date, float]:
-        """A daily market-environment series from `start`: hs300_pe, hs300, cyb (ChiNext), cn10y (10-year
-        yield, %), margin (market financing balance, yuan). See sources.ENV_SERIES."""
+        """A daily market-environment series from `start`, keyed as sources.ENV_SERIES (index closes and P/E,
+        whole-market turnover, 10-year yields in percent, the market's margin balance and float value)."""
 
 
 class OfflineProvider:

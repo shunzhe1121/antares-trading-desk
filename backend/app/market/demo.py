@@ -205,13 +205,17 @@ class DemoProvider:
             series = self.m.index_closes["399006" if key == "cyb" else "000300"]
             return {d: v for d, v in series.items() if d >= start}
         r = _rng("env", key)
-        out, v = {}, {"hs300_pe": 12.5, "cn10y": 2.1, "margin": 1.85e12}[key]
+        start_v = {"hs300_pe": 12.5, "all_pe": 17.0, "bond_cn10": 1.9, "bond_us10": 4.3, "margin": 1.85e12, "margin_share": 2.3,
+                   "float_mv": 8.0e13, "all_amount": 1.0e12}
+        out, v = {}, start_v[key]
         for d in self.m.days:
             move = self._day_move(d)
-            if key == "hs300_pe":
+            if key in ("hs300_pe", "all_pe", "float_mv"):
                 v *= 1 + move + r.gauss(0, 0.002)
-            elif key == "cn10y":
-                v = max(1.5, v + r.gauss(0, 0.01) - move * 0.5)
+            elif key in ("bond_cn10", "bond_us10"):
+                v = max(0.8, v + r.gauss(0, 0.01) - move * 0.5)
+            elif key == "all_amount":
+                v = max(4e11, v * (1 + move * 3 + r.gauss(0, 0.06)) * 0.97 + 1e12 * 0.03)
             else:
                 v *= 1 + move * 0.8 + r.gauss(0, 0.002)
             if d >= start:

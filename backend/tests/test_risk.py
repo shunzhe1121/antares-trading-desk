@@ -136,9 +136,13 @@ def test_environment_reads_rule_four():
 
     cfg = {"cap_single": 0.2, "cap_single_weak": 0.15, "cap_total_weak": 0.5}
     rising = {"cyb": _walk(200, 2000, 5), "hs300": _walk(200, 3800, 2), "margin": _walk(200, 1.8e12, 1e9),
-              "hs300_pe": _walk(200, 12, 0.001), "cn10y": {D0: 2.0}}
+              "hs300_pe": _walk(200, 12, 0.001), "bond_cn10": {D0: 2.0}, "bond_us10": {D0: 4.5},
+              "all_amount": _walk(200, 1e12, 0), "float_mv": {D0: 8e13}, "margin_share": _walk(200, 2.0, 0.001), "all_pe": _walk(200, 15, 0.01)}
     env = environment(rising, [], cfg)
     assert env["tier"] == "strong" and not env["weak"] and env["caps"] == {"single": 0.2, "total": None}
+    # context readings: China − US 10-year gap, turnover / float value (in percent), percentiles
+    assert env["rate_gap"]["now"] == -2.5 and env["turnover_rate"]["now"] == 1.25
+    assert env["valuation"]["percentile"] == 1.0 and env["crowding"]["percentile"] == 1.0
     # ChiNext falls under its 60-day average: rule 4 is hit
     falling = {**rising, "cyb": _walk(200, 3000, -5)}
     env = environment(falling, [], cfg)
@@ -157,9 +161,15 @@ def test_environment_card_from_saved_series(app_env):
     app_env.set_provider(DemoProvider())
     with db.session_scope() as s:
         user = services.get_user(s)
+        from app.models import EnvDay
+        from sqlalchemy import select
+
+        s.add(EnvDay(key="cn10y", day=D0, value=2.07))  # an old key that held the 30-year yield
         assert services.refresh_env(s, force=True)["cyb"] > 200
+        assert not s.scalars(select(EnvDay).where(EnvDay.key == "cn10y")).all()
         env = services.market_env_payload(s, user)
         assert env["tier"] in ("weak", "neutral", "strong") and env["spread"]["percentile"] is not None
         assert len(env["cyb"]["ma_series"]) > 100 and env["margin"]["change20"] is not None
+        assert all(env[k]["now"] is not None for k in ("valuation", "crowding", "rate_gap", "turnover_rate"))
         r = services.risk_payload(s, user, env)
         assert r["single_cap"] == env["caps"]["single"]

@@ -113,3 +113,28 @@ def test_name_only_trades_get_a_code_from_a_near_exact_name(app_env):
         assert services.resolve_missing_codes(s, user) == 1  # full-width letters only: same name
         left = services.missing_codes(s, user)
         assert [m["name"] for m in left] == ["恒生互联网科技ETF万家"] and left[0]["candidates"][0]["code"] == "159202"
+
+
+def test_statement_reads_the_same_from_text_utf8_and_excel():
+    import io
+
+    import pandas as pd
+
+    line = "20260105\t600000\t浦发银行\t证券买入\t100\t10.00\t1000\t-1005\t5\t0\t0\t100"
+    want = [(r.trade_date, r.kind, r.code, r.qty) for r in parse_broker_export(tsv([line]))]
+    assert want == [(date(2026, 1, 5), "BUY", "600000", 100.0)]
+    # UTF-8 (with BOM), comma-separated, dashed dates
+    csv = (HEADER.replace("\t", ",") + line.replace("\t", ",").replace("20260105", "2026-01-05") + "\n").encode("utf-8-sig")
+    assert [(r.trade_date, r.kind, r.code, r.qty) for r in parse_broker_export(csv)] == want
+    # a real .xlsx with a title row above the header, codes and dates stored as Excel values
+    cols = HEADER.strip().split("\t")
+    vals = line.split("\t")
+    frame = pd.DataFrame([["对账单 2026-01", *[""] * (len(cols) - 1)], cols, [pd.Timestamp("2026-01-05"), 600000, *vals[2:]]])
+    buf = io.BytesIO()
+    frame.to_excel(buf, header=False, index=False)
+    assert [(r.trade_date, r.kind, r.code, r.qty) for r in parse_broker_export(buf.getvalue())] == want
+    # a Shenzhen code saved as a number loses its zeros in Excel; they come back
+    frame.iloc[2, 1] = 651
+    buf = io.BytesIO()
+    frame.to_excel(buf, header=False, index=False)
+    assert parse_broker_export(buf.getvalue())[0].code == "000651"

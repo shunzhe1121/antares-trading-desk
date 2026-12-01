@@ -1,9 +1,9 @@
 """The market environment the user's rule 4 reads, worked out from daily series (no database, no network).
 
 Rule 4 (the user's own, set on the settings page): when ChiNext is below its 60-day average or the market's
-margin balance keeps falling, holdings stay within the weak-market caps. The other readings (stock-bond
-spread, CSI 300 trend, relative strength, temperature, turnover) are context shown beside it; they do not
-move the caps.
+margin balance keeps falling, holdings stay within the weak-market caps. The other readings are context shown
+beside it and do not move the caps: stock-bond spread, CSI 300 trend, ChiNext / CSI 300, mood temperature,
+whole-market valuation, margin crowding, the China-US 10-year gap and whole-market turnover rate.
 """
 
 from __future__ import annotations
@@ -54,6 +54,23 @@ def stock_bond_spread(pe: Series, y10: Series) -> Series:
     return out
 
 
+def ratio_series(a: Series, b: Series) -> Series:
+    """a / b per day of a, with b carried over days it has no value (float value is published a day late)."""
+    bdays = sorted(b)
+    out = {}
+    for d in sorted(a):
+        v = _asof(b, bdays, d)
+        if v:
+            out[d] = a[d] / v
+    return out
+
+
+def gap_series(a: Series, b: Series) -> Series:
+    """a − b per day of a, with b carried over days it has no value."""
+    bdays = sorted(b)
+    return {d: a[d] - v for d in sorted(a) if (v := _asof(b, bdays, d)) is not None}
+
+
 def change_over(s: Series, n: int) -> float | None:
     days = sorted(s)
     if len(days) <= n or not s[days[-1 - n]]:
@@ -84,12 +101,12 @@ def _tail(s: Series, n: int = SHOW_DAYS) -> list[list]:
 def environment(series: dict[str, Series], mood_days: list[dict], cfg: dict) -> dict:
     """Everything the environment card draws, and the caps the user's rule 4 gives today.
 
-    series: hs300_pe, hs300, cyb, cn10y, margin (see market/sources.ENV_SERIES); mood_days: market_days rows
+    series: keyed as market/sources.ENV_SERIES; mood_days: market_days rows
     as dicts (day, up, down, zt, dt, zb, max_streak, turnover); cfg: settings_payload.
     """
     cyb, hs = series.get("cyb", {}), series.get("hs300", {})
     cyb60, hs120 = moving_average(cyb, 60), moving_average(hs, 120)
-    spread = stock_bond_spread(series.get("hs300_pe", {}), series.get("cn10y", {}))
+    spread = stock_bond_spread(series.get("hs300_pe", {}), series.get("bond_cn10", {}))
     margin = series.get("margin", {})
 
     def above(s: Series, ma: Series) -> bool | None:
@@ -116,6 +133,14 @@ def environment(series: dict[str, Series], mood_days: list[dict], cfg: dict) -> 
     weak = any(c["hit"] for c in conditions)
     strong = cyb_up is True and hs_up is True and m20 is not None and m20 > 0
     sp_vals = [spread[d] for d in sorted(spread)[-PCT_DAYS:]]
+    all_pe = series.get("all_pe", {})
+    crowd = series.get("margin_share", {})
+    rate_gap = gap_series(series.get("bond_cn10", {}), series.get("bond_us10", {}))
+    turn_rate = {d: v * 100 for d, v in ratio_series(series.get("all_amount", {}), series.get("float_mv", {})).items()}  # percent
+
+    def pct_of(s: Series, n: int) -> float | None:
+        return percentile_of_last([s[d] for d in sorted(s)[-n:]])
+
     last = lambda s: s[max(s)] if s else None  # noqa: E731
 
     return {
@@ -128,11 +153,15 @@ def environment(series: dict[str, Series], mood_days: list[dict], cfg: dict) -> 
             "total": cfg["cap_total_weak"] if weak else None,
         },
         "spread": {"now": last(spread), "percentile": percentile_of_last(sp_vals), "pe": last(series.get("hs300_pe", {})),
-                   "y10": last(series.get("cn10y", {})), "series": _tail(spread)},
+                   "y10": last(series.get("bond_cn10", {})), "series": _tail(spread)},
         "cyb": {"now": last(cyb), "ma": last(cyb60), "above": cyb_up, "series": _tail(cyb), "ma_series": _tail(cyb60)},
         "hs300": {"now": last(hs), "ma": last(hs120), "above": hs_up, "series": _tail(hs), "ma_series": _tail(hs120)},
         "relative": {"change20": change_over(ratio, 20), "series": _tail(ratio)},
         "margin": {"now": last(margin), "change5": m5, "change20": m20, "falling": margin_falling, "series": _tail(margin)},
         "temperature": {"now": last(temps), "series": _tail(temps)},
         "turnover": {"now": last(turnover), "ratio20": turn_ratio, "series": _tail(turnover)},
+        "valuation": {"now": last(all_pe), "percentile": pct_of(all_pe, PCT_DAYS), "series": _tail(all_pe)},
+        "crowding": {"now": last(crowd), "percentile": pct_of(crowd, 250), "series": _tail(crowd)},
+        "rate_gap": {"now": last(rate_gap), "cn": last(series.get("bond_cn10", {})), "us": last(series.get("bond_us10", {})), "series": _tail(rate_gap)},
+        "turnover_rate": {"now": last(turn_rate), "percentile": pct_of(turn_rate, PCT_DAYS), "series": _tail(turn_rate)},
     }
