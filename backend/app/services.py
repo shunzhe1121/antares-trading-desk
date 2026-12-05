@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 import time as _time
 from bisect import bisect_left
 from collections import Counter, defaultdict
@@ -1028,6 +1029,101 @@ def heat_payload(s: Session, user: User, days: int = 1) -> dict:
     return {"days": days, "items": len([i for i in items if i["at"] >= now - timedelta(days=days)]), "stocks": stocks, "boards": bks}
 
 
+# Today's intraday moves (盘口异动), kept in memory: the site keeps the whole day, so a restart reloads it.
+_moves: dict = {"day": None, "items": [], "seen": set()}
+_moves_lock = threading.Lock()
+MOVES_BACKFILL_PAGES = 15  # 1,000 moves a page; a busy day has about 10,000
+
+
+def refresh_moves(day: date) -> tuple[list[dict], bool]:
+    """Fetch the moves of trading day `day` since the last call (the whole day on the first call); returns
+    the new ones, oldest first, and whether this was that first, catching-up call. Background jobs only."""
+    with _moves_lock:
+        if _moves["day"] != day:
+            _moves.update(day=day, items=[], seen=set())
+        catching_up = not _moves["items"]
+        got = get_provider().moves(MOVES_BACKFILL_PAGES if catching_up else 1)
+        new = []
+        for m in got:
+            key = (m["time"], m["code"], m["kind"])
+            if key not in _moves["seen"]:
+                _moves["seen"].add(key)
+                new.append(m)
+        if new:
+            _moves["items"] = sorted(new + _moves["items"], key=lambda m: m["time"], reverse=True)[:30_000]
+        return new[::-1], catching_up
+
+
+def moves_payload(s: Session, user: User, held_only: bool = True, limit: int = 120) -> dict:
+    from .market.sources import MOVE_TYPES
+
+    held = held_names(s, user)
+    with _moves_lock:
+        items = [m for m in _moves["items"] if not held_only or m["code"] in held][:limit]
+        day = _moves["day"]
+    return {"day": day.isoformat() if day else None, "items": [{**m, "label": MOVE_TYPES.get(m["kind"], ""), "held": m["code"] in held} for m in items]}
+
+
+def billboard_payload(s: Session, user: User) -> dict:
+    """The latest dragon-tiger list (published in the evening): today's once it is out, else the day before."""
+    p = get_provider()
+    held = held_names(s, user)
+    for day in reversed(trading_days(s, today_cn() - timedelta(days=10), today_cn())[-2:]):
+        rows = p.billboard(day)
+        if rows:
+            return {"day": day.isoformat(), "items": [{**r, "held": r["code"] in held} for r in rows]}
+    return {"day": None, "items": []}
+
+
+def keyword_counts(s: Session, user: User) -> list[dict]:
+    """How many news items each of the user's keywords appeared in over 24 hours and 7 days."""
+    from .models import AlertRule as Rule, NewsItem
+
+    now = now_cn().replace(tzinfo=None)
+    out = []
+    for r in s.scalars(select(Rule).where(Rule.user_id == user.id, Rule.kind == "NEWS_KEYWORD").order_by(Rule.id)):
+        hit = or_(NewsItem.title.contains(r.note), NewsItem.body.contains(r.note))
+        count = lambda days: s.scalar(select(func.count()).select_from(NewsItem).where(hit, NewsItem.at >= now - timedelta(days=days)))  # noqa: E731
+        out.append({"id": r.id, "word": r.note, "enabled": r.enabled, "day": count(1), "week": count(7)})
+    return out
+
+
+CROWD_DAYS = 60  # "about three months" of trading days for the board's run
+CROWD_LIST_DAYS = 5  # institutions' recent selling on the list
+
+
+def crowding_payload(s: Session, user: User, code: str) -> dict:
+    """The user's crowding rule (rule 6) for one share: its board's run over ~3 months, where its financing
+    balance sits in the last year, and whether institutions sold it on the list lately. Facts and the
+    user's own lines; a reminder, not a verdict."""
+    from .engine.env import percentile_of_last
+
+    cfg = settings_payload(s, user)
+    p = get_provider()
+    industry = p.industries([code]).get(code)
+    board = next((b for b in p.boards("l2") if b["name"] == industry), None) if industry else None
+    gain = None
+    if board:
+        hist = p.board_history(board["code"], CROWD_DAYS + 2)[-CROWD_DAYS:]
+        if len(hist) >= CROWD_DAYS // 2:
+            gain = 1.0
+            for _, pct in hist:
+                gain *= 1 + pct
+            gain -= 1
+    margin = p.stock_margin(code)
+    mp = percentile_of_last([margin[d] for d in sorted(margin)[-250:]]) if margin else None
+    recent = trading_days(s, today_cn() - timedelta(days=14), today_cn())[-CROWD_LIST_DAYS:]
+    org = [(d, v) for d, v in p.org_trades(code) if recent and d >= recent[0]]
+    org_net = sum(v for _, v in org) if org else 0.0
+    checks = [
+        {"key": "board_gain", "value": gain, "line": cfg["crowd_board_gain"], "hit": gain is not None and gain > cfg["crowd_board_gain"],
+         "known": gain is not None, "board": industry},
+        {"key": "margin_pct", "value": mp, "line": cfg["crowd_margin_pct"], "hit": mp is not None and mp > cfg["crowd_margin_pct"], "known": mp is not None},
+        {"key": "org_sell", "value": org_net if org else None, "days": len(org), "hit": org_net < 0, "known": True},
+    ]
+    return {"code": code, "checks": checks, "hit": any(c["hit"] for c in checks)}
+
+
 FLOW_CURVES = 6  # boards with a minute curve on each side (most in, most out)
 
 
@@ -1413,6 +1509,10 @@ SETTING_DEFAULTS = {
     "dd_stop": 0.20,  # drawdown at which only reducing is allowed, until back above dd_cool
     "cap_single_weak": 0.15,  # ... when the market environment is weak
     "cap_total_weak": 0.50,  # total holdings / net assets when the market environment is weak
+    # crowding (the user's rule 6): don't chase a share whose board rose this much over ~3 months, whose
+    # financing balance sits this high in its last year, or that institutions sold on the list lately
+    "crowd_board_gain": 1.0,
+    "crowd_margin_pct": 0.9,
 }
 SETTING_RANGES = {
     "margin_rate": (0.0, 0.2, "融资年利率应在 0% 到 20% 之间"),
@@ -1421,6 +1521,8 @@ SETTING_RANGES = {
     "dd_stop": (0.05, 0.8, "只减不加回撤线应在 5% 到 80% 之间"),
     "cap_single_weak": (0.02, 1.0, "弱势单只上限应在 2% 到 100% 之间"),
     "cap_total_weak": (0.05, 2.0, "弱势总仓位上限应在 5% 到 200% 之间"),
+    "crowd_board_gain": (0.1, 5.0, "板块涨幅线应在 10% 到 500% 之间"),
+    "crowd_margin_pct": (0.5, 1.0, "融资余额分位线应在 50% 到 100% 之间"),
 }
 # Settings that are the same number as a push rule: one value, editable on the settings page or the alerts page.
 # cap_single (most of net assets in one stock) is the single-stock push line; in a weak market the

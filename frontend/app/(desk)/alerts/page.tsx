@@ -3,10 +3,10 @@
 import { Trash2 } from "lucide-react";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { ActionButton, Empty, ErrorNote, Field, Page, PageHead, Plate, Readout, Segmented, Switch, inputClass, textareaClass } from "@/components/ui";
-import { send, useApi, type Dashboard, type Margin, type Position, type PositionSize, type Risk, type Rule } from "@/lib/api";
-import NewsRules, { NEWS_KINDS } from "@/components/intel/NewsRules";
+import { send, useApi, type Crowding, type Dashboard, type Margin, type Position, type PositionSize, type Risk, type Rule } from "@/lib/api";
+import NewsRules, { BATCH_KINDS } from "@/components/intel/NewsRules";
 import { msg, t } from "@/lib/i18n";
-import { todayCn } from "@/lib/format";
+import { flow, pct, plainPct, todayCn } from "@/lib/format";
 import { yuan } from "@/components/desk/data";
 
 type Rules = { kinds: Record<string, string>; rules: Rule[] };
@@ -269,6 +269,7 @@ function Sizer({ buy, stop }: { buy: number; stop: number }) {
   const why = [
     t("单笔风险 {p}% 净资产", { p: +(r.risk_pct * 100).toFixed(2) }),
     ...(r.risk_mult < 1 ? [r.state === "cooling" ? t("冷静期减半") : t("只减不加期间减半")] : []),
+    ...(z.shares === 0 && z.budget > 0 ? [t("额度不够买 1 手")] : []),
     ...(z.capped ? [r.weak ? t("已按环境偏弱时的单只上限 {p}% 截断", { p: Math.round(r.single_cap * 100) }) : t("已按单只上限 {p}% 截断", { p: Math.round(r.single_cap * 100) })] : []),
   ];
   return (
@@ -286,6 +287,41 @@ function Sizer({ buy, stop }: { buy: number; stop: number }) {
   );
 }
 
+const CROWD_NAME: Record<string, string> = {
+  board_gain: msg("板块近 3 个月涨幅"),
+  margin_pct: msg("融资余额在近 1 年的分位"),
+  org_sell: msg("近 5 个交易日龙虎榜机构"),
+};
+
+/** The user's crowding rule (rule 6) for the share being planned: each check lit when past the user's line. */
+function CrowdCheck({ code }: { code: string }) {
+  const c = useApi<Crowding>(/^\d{6}$/.test(code) ? `/api/intel/crowding/${code}` : null).data;
+  if (!c) return null;
+  const read = (x: Crowding["checks"][number]) => {
+    if (!x.known || x.value === null) return x.key === "org_sell" ? t("没有上榜") : t("暂时读不到");
+    if (x.key === "board_gain") return t("{b} {v}，你的线 {l}", { b: x.board ?? "", v: pct(x.value, 0), l: plainPct(x.line ?? 0) });
+    if (x.key === "margin_pct") return t("{v}，你的线 {l}", { v: plainPct(x.value), l: plainPct(x.line ?? 0) });
+    return t("{n} 次，合计净买 {v}", { n: x.days ?? 0, v: flow(x.value) });
+  };
+  return (
+    <div className="border-t border-line pt-6">
+      <p className="mb-3 flex items-center gap-2 text-[12px] text-ink-2">
+        {t("拥挤度（你的规则）")}
+        {c.hit && <span className="rounded-full bg-ink px-2 py-0.5 text-[11px] font-[700] text-black">{t("有一项过线")}</span>}
+      </p>
+      <ul className="space-y-1.5 text-[13px]">
+        {c.checks.map((x) => (
+          <li key={x.key} className={`flex items-center gap-2 ${x.hit ? "font-[650] text-ink" : "text-ink-2"}`}>
+            <span className={`size-2 shrink-0 rounded-full ${x.hit ? "bg-ink shadow-[0_0_8px_#F2F2EE]" : "border border-line-2"}`} />
+            <span className="text-ink-3">{t(CROWD_NAME[x.key])}</span>
+            <span className="tabular-nums">{read(x)}</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 export default function Alerts() {
   const rules = useApi<Rules>("/api/rules");
   const events = useApi<Event[]>("/api/alerts", 60_000);
@@ -296,9 +332,9 @@ export default function Alerts() {
   const [price, setPrice] = useState<{ code: string; kind: "PRICE_BELOW" | "PRICE_ABOVE"; threshold: string }>({ code: "", kind: "PRICE_BELOW", threshold: "" });
   const [plan, setPlan] = useState({ code: "", buy_price: "", stop_price: "", target_price: "", reason: "" });
 
-  // news rules have no line to drag: they live in their own plate (NewsRules)
-  const list = (rules.data?.rules ?? []).filter((r) => !NEWS_KINDS.includes(r.kind));
-  const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !NEWS_KINDS.includes(k) && !list.some((r) => r.kind === k));
+  // news and move rules have no line to drag: they live in their own plate (NewsRules)
+  const list = (rules.data?.rules ?? []).filter((r) => !BATCH_KINDS.includes(r.kind));
+  const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !BATCH_KINDS.includes(k) && !list.some((r) => r.kind === k));
   const breached = useMemo(() => list.filter((r) => r.enabled && reading(r, pos.data, dash.data, risk.data).bad).length, [list, pos.data, dash.data, risk.data]);
   const today = todayCn();
   const firedToday = (events.data ?? []).filter((e) => e.at.startsWith(today)).length;
@@ -375,7 +411,7 @@ export default function Alerts() {
           </div>
         </Plate>
 
-        <Plate label={t("快讯提醒")} help={t("新快讯里出现你设的关键词、或者提到你持有的股票时推送。每两分钟看一次，同一批合成一条。")}>
+        <Plate label={t("快讯和异动提醒")} help={t("新快讯里出现你设的关键词或人物、提到你持有的股票，或者你持有的股票出现急涨急跌、封板开板时推送。快讯每两分钟看一次、异动每分钟看一次，同一批合成一条。")}>
           <NewsRules />
         </Plate>
 
@@ -412,6 +448,7 @@ export default function Alerts() {
               </div>
               <Ladder buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} target={plan.target_price ? Number(plan.target_price) : null} />
               <Sizer buy={Number(plan.buy_price)} stop={Number(plan.stop_price)} />
+              <CrowdCheck code={plan.code.trim()} />
             </div>
           </Plate>
           <div className="flex flex-col gap-16">

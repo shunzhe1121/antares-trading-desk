@@ -193,7 +193,7 @@ class DemoProvider:
         return out[:top] if top is not None else out
 
     def board_history(self, code, days):
-        name = next((b["name"] for b in self.boards("l1") if b["code"] == code), None)
+        name = next((b["name"] for lv in ("l1", "l2", "concept") for b in self.boards(lv) if b["code"] == code), None)
         if name is None:
             return []
         return [(d, self._board_pct(name, d)) for d in self.m.days[-days:]]
@@ -215,6 +215,50 @@ class DemoProvider:
             walk.append(v)
         shift = board["inflow"] - walk[-1]
         return [(t, round(w + shift * (i + 1) / len(walk), 0)) for i, (t, w) in enumerate(zip(times, walk))]
+
+    def billboard(self, day):
+        """A dozen invented listings: a few of the demo's shares, the rest invented names."""
+        if day not in self.factor_days:
+            return []
+        r = _rng("billboard", day)
+        reasons = ["日涨幅偏离值达到7%的前5只证券", "日换手率达到20%的前5只证券", "连续三个交易日内，涨幅偏离值累计达到20%的证券", "日跌幅偏离值达到7%的前5只证券"]
+        out = []
+        for i in range(12):
+            if i < 3:
+                code, (name, _, _) = r.choice(list(STOCKS.items()))
+            else:
+                name, code = r.choice(_HEAD) + r.choice(_TAIL) + r.choice(_TRADE), f"{r.choice(['60', '00', '30'])}{r.randint(1000, 9999)}"
+            net = r.gauss(5e7, 1.5e8)
+            out.append({"code": code, "name": name, "pct": round(r.uniform(-0.1, 0.2), 4), "close": round(r.uniform(5, 80), 2),
+                        "turnover_rate": round(r.uniform(0.05, 0.4), 4), "net": net, "buy": abs(net) * 3, "sell": abs(net) * 3 - net,
+                        "org_net": r.choice([None, r.gauss(0, 8e7)]), "reasons": [r.choice(reasons)]})
+        return sorted({o["code"]: o for o in out}.values(), key=lambda o: o["net"], reverse=True)
+
+    def moves(self, pages=1):
+        """Invented intraday moves through the latest session, the demo's own shares among them."""
+        day = self.m.days[-1]
+        r = _rng("moves", day)
+        names = list(STOCKS.items())
+        out = []
+        for i in range(160):
+            h, m = r.choice([(9, r.randint(30, 59)), (10, r.randint(0, 59)), (11, r.randint(0, 29)), (13, r.randint(0, 59)), (14, r.randint(0, 59))])
+            code, (name, _, _) = r.choice(names)
+            kind = r.choice([8201, 8202, 8193, 8194, 64, 128, 8203, 8204, 4, 16])
+            out.append({"time": f"{h:02d}:{m:02d}:{r.randint(0, 59):02d}", "code": code, "name": name, "kind": kind,
+                        "price": None, "pct": round(r.uniform(-0.06, 0.08), 4)})
+        return sorted(out, key=lambda x: x["time"], reverse=True)
+
+    def stock_margin(self, code):
+        r = _rng("stock_margin", code)
+        v, out = r.uniform(5e8, 5e9), {}
+        for d in self.m.days[-260:]:
+            v *= 1 + r.gauss(0.001, 0.02)
+            out[d] = v
+        return out
+
+    def org_trades(self, code):
+        r = _rng("org", code)
+        return [(d, r.gauss(0, 5e7)) for d in self.m.days[-30:] if r.random() < 0.08][::-1]
 
     def global_quotes(self):
         r = _rng("global", self.m.days[-1])

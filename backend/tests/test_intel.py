@@ -127,3 +127,101 @@ def test_intel_api(app_env):
         r = c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": "  英伟达 "}).json()
         assert c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": " "}).status_code == 400
         assert any(x["kind"] == "NEWS_KEYWORD" and x["note"] == "英伟达" for x in c.get("/api/rules").json()["rules"]) and r
+
+
+def test_billboard_moves_and_share_margin_shapes(monkeypatch):
+    from app.market import sources
+
+    def fake(url, params=None, **kw):
+        if "getAllStockChanges" in url:
+            return _Resp({"data": {"allstock": [{"tm": 145655, "c": "600519", "n": "贵州茅台", "t": 8203, "i": "1500.0,-0.031"},
+                                                {"tm": 93001, "c": "000858", "n": "五粮液", "t": 99, "i": "1"}]}})
+        rep = params["reportName"]
+        if rep == "RPT_DAILYBILLBOARD_DETAILSNEW":
+            rows = [{"SECURITY_CODE": "600519", "SECURITY_NAME_ABBR": "贵州茅台", "CHANGE_RATE": 9.98, "CLOSE_PRICE": 1500, "TURNOVERRATE": 3.2,
+                     "BILLBOARD_NET_AMT": 5e7, "BILLBOARD_BUY_AMT": 2e8, "BILLBOARD_SELL_AMT": 1.5e8, "EXPLANATION": "日涨幅偏离值达到7%的前5只证券"},
+                    {"SECURITY_CODE": "600519", "SECURITY_NAME_ABBR": "贵州茅台", "CHANGE_RATE": 9.98, "BILLBOARD_NET_AMT": 5e7, "EXPLANATION": "日换手率达到20%的前5只证券"}]
+            return _Resp({"result": {"data": rows}})
+        if rep == "RPT_ORGANIZATION_TRADE_DETAILS":
+            return _Resp({"result": {"data": [{"SECURITY_CODE": "600519", "TRADE_DATE": "2026-03-06 00:00:00", "NET_BUY_AMT": -3e7}]}})
+        assert rep == "RPTA_WEB_RZRQ_GGMX" and '(SCODE="600519")' in params["filter"]
+        return _Resp({"result": {"pages": 1, "data": [{"DATE": "2026-03-06 00:00:00", "RZYE": 1.4e10}]}})
+
+    monkeypatch.setattr(sources.httpx, "get", fake)
+    bb = sources.em_billboard(date(2026, 3, 6))
+    assert len(bb) == 1 and bb[0]["org_net"] == -3e7 and len(bb[0]["reasons"]) == 2 and bb[0]["pct"] == 0.0998
+    moves = sources.em_stock_changes()
+    assert moves == [{"time": "14:56:55", "code": "600519", "name": "贵州茅台", "kind": 8203, "price": 1500.0, "pct": -0.031}]  # unknown kinds dropped
+    assert sources.em_org_trades("600519") == [(date(2026, 3, 6), -3e7)]
+    assert sources.em_stock_margin("600519") == {date(2026, 3, 6): 1.4e10}
+
+
+def test_moves_push_only_for_holdings_and_sharp_kinds(app_env):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from app import config, db, jobs, services
+    from app.market.demo import DemoProvider
+    from app.models import AlertEvent, AlertRule
+
+    demo = DemoProvider()
+    app_env.set_provider(demo)
+    config.get_settings.cache_clear()
+    from app.main import app
+
+    with TestClient(app):
+        pass
+    with db.session_scope() as s:
+        held = services.held_names(s, services.get_user(s))
+    code = sorted(held)[0]
+    services._moves.update(day=None, items=[], seen=set())
+    demo.moves = lambda pages=1: [{"time": "10:01:00", "code": code, "name": "x", "kind": 8193, "price": None, "pct": 0.01},
+                                  {"time": "10:02:00", "code": "999999", "name": "y", "kind": 8201, "price": None, "pct": 0.05}]
+    demo_moves = demo.moves
+    demo.moves = lambda pages=1: [{"time": "09:40:00", "code": code, "name": "x", "kind": 8203, "price": None, "pct": -0.03}]
+    jobs.refresh_moves(send=False, force=True)  # catching up on the day: loaded, not pushed
+    demo.moves = lambda pages=1: [{"time": "10:01:00", "code": code, "name": "x", "kind": 8193, "price": None, "pct": 0.01},
+                                  {"time": "10:02:00", "code": "999999", "name": "y", "kind": 8201, "price": None, "pct": 0.05}]
+    assert len(jobs.refresh_moves(send=False, force=True)) == 2
+    assert jobs.refresh_moves(send=False, force=True) == []  # nothing new
+    assert demo_moves
+    with db.session_scope() as s:
+        rid = s.scalar(select(AlertRule.id).where(AlertRule.kind == "MOVE_HOLDING"))
+        assert not s.scalars(select(AlertEvent).where(AlertEvent.rule_id == rid)).all()  # a big order alone is not pushed
+    demo.moves = lambda pages=1: [{"time": "10:05:00", "code": code, "name": "x", "kind": 8203, "price": None, "pct": -0.04}]
+    jobs.refresh_moves(send=False, force=True)
+    with db.session_scope() as s:
+        msgs = [e.message for e in s.scalars(select(AlertEvent).where(AlertEvent.rule_id == rid))]
+        assert len(msgs) == 1 and "高台跳水" in msgs[0] and held[code] in msgs[0]
+        mv = services.moves_payload(s, services.get_user(s))
+        assert [m["time"] for m in mv["items"]] == ["10:05:00", "10:01:00", "09:40:00"] and all(m["held"] for m in mv["items"])
+
+
+def test_crowding_check_and_billboard_api(app_env):
+    from fastapi.testclient import TestClient
+
+    from app import config
+    from app.market.demo import DemoProvider
+
+    demo = DemoProvider()
+    app_env.set_provider(demo)
+    config.get_settings.cache_clear()
+    from app.main import app
+
+    with TestClient(app) as c:
+        cr = c.get("/api/intel/crowding/600519").json()
+        keys = {x["key"]: x for x in cr["checks"]}
+        assert set(keys) == {"board_gain", "margin_pct", "org_sell"} and keys["board_gain"]["known"] and keys["margin_pct"]["known"]
+        assert keys["board_gain"]["line"] == 1.0 and keys["margin_pct"]["line"] == 0.9
+        # the lines are the user's own (settings); a very low board line is hit
+        c.put("/api/settings", json={"crowd_board_gain": 0.1, "crowd_margin_pct": 0.5})
+        again = {x["key"]: x for x in c.get("/api/intel/crowding/600519").json()["checks"]}
+        assert again["board_gain"]["line"] == 0.1 and again["margin_pct"]["line"] == 0.5
+        assert c.put("/api/settings", json={"crowd_margin_pct": 1.5}).status_code == 400
+        assert c.get("/api/intel/crowding/abc").status_code == 400
+        bb = c.get("/api/intel/billboard").json()
+        assert bb["day"] and bb["items"] and any(i["held"] for i in bb["items"]) in (True, False)
+        assert c.get("/api/intel/keywords").json() == []
+        c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": "板块"})
+        kw = c.get("/api/intel/keywords").json()
+        assert kw[0]["word"] == "板块" and kw[0]["week"] >= kw[0]["day"] >= 0

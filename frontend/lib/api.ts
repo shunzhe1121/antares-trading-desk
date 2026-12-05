@@ -198,6 +198,29 @@ export type IntelFlows = {
   days5: { in: FlowBoard[]; out: FlowBoard[] };
   days10: { in: FlowBoard[]; out: FlowBoard[] };
 };
+export type MoveRow = { time: string; code: string; name: string; kind: number; label: string; price: number | null; pct: number | null; held: boolean };
+export type IntelMoves = { day: string | null; items: MoveRow[] };
+export type BillboardRow = {
+  code: string;
+  name: string;
+  pct: number | null;
+  close: number | null;
+  turnover_rate: number | null;
+  net: number | null;
+  buy: number | null;
+  sell: number | null;
+  org_net: number | null;
+  reasons: string[];
+  held: boolean;
+};
+export type IntelBillboard = { day: string | null; items: BillboardRow[] };
+export type KeywordCount = { id: number; word: string; enabled: boolean; day: number; week: number };
+/** The user's crowding rule (rule 6) for one share (services.crowding_payload). */
+export type Crowding = {
+  code: string;
+  hit: boolean;
+  checks: { key: "board_gain" | "margin_pct" | "org_sell"; value: number | null; line?: number; hit: boolean; known: boolean; board?: string | null; days?: number }[];
+};
 export type GlobalQuote = { code: string; name: string; price: number; pct: number | null; at: string | null };
 /** A push rule as /api/rules lists it. */
 export type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean; price: number | null; name: string | null };

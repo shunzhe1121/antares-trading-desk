@@ -23,6 +23,8 @@ export type Limits = {
   cap_single?: number;
   cap_single_weak?: number;
   cap_total_weak?: number;
+  crowd_board_gain?: number;
+  crowd_margin_pct?: number;
 };
 export const DEFAULT_LIMITS: Limits = { daily_loss_pct: 0.02, daily_loss_enabled: true, margin_warn: 1.5, margin_call: 1.3 };
 

@@ -8,7 +8,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Protocol
 from ..clock import now_cn, today_cn
@@ -68,6 +68,18 @@ class MarketProvider(Protocol):
     def news(self, pages: int = 1) -> list[dict]:
         """Latest fast-news items, newest first (sources.em_news for the shape)."""
 
+    def billboard(self, day: date) -> list[dict]:
+        """The dragon-tiger list for a day, one row per share (sources.em_billboard)."""
+
+    def moves(self, pages: int = 1) -> list[dict]:
+        """Today's intraday moves across the market, newest first (sources.em_stock_changes)."""
+
+    def stock_margin(self, code: str) -> dict[date, float]:
+        """A share's financing balance over about the last year."""
+
+    def org_trades(self, code: str) -> list[tuple[date, float]]:
+        """Days the share was on the list with institution seats: (day, institutions' net buy), newest first."""
+
     def env_series(self, key: str, start: date) -> dict[date, float]:
         """A daily market-environment series from `start`, keyed as sources.ENV_SERIES (index closes and P/E,
         whole-market turnover, 10-year yields in percent, the market's margin balance and float value)."""
@@ -123,9 +135,22 @@ class OfflineProvider:
     def news(self, pages=1):
         return []
 
+    def billboard(self, day):
+        return []
+
+    def moves(self, pages=1):
+        return []
+
+    def stock_margin(self, code):
+        return {}
+
+    def org_trades(self, code):
+        return []
+
 
 MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额", "board_flow": "板块资金",
-                 "global": "外盘", "news": "快讯"}
+                 "global": "外盘", "news": "快讯", "billboard": "龙虎榜", "moves": "盘口异动", "stock_margin": "个股两融",
+                 "org_trades": "机构席位"}
 
 
 class AkshareProvider:
@@ -192,6 +217,18 @@ class AkshareProvider:
 
     def news(self, pages: int = 1) -> list[dict]:
         return self.market["news"](pages) or []
+
+    def billboard(self, day: date) -> list[dict]:
+        return self.market["billboard"](day) or []
+
+    def moves(self, pages: int = 1) -> list[dict]:
+        return self.market["moves"](pages) or []
+
+    def stock_margin(self, code: str) -> dict[date, float]:
+        return self.market["stock_margin"](code) or {}
+
+    def org_trades(self, code: str) -> list[tuple[date, float]]:
+        return self.market["org_trades"](code) or []
 
     def trading_days(self, start: date, end: date) -> list[date]:
         days = self.calendar(start, end)
@@ -399,6 +436,20 @@ class GuardedProvider:
     def news(self, pages: int = 1) -> list[dict]:
         """Background job only (services.refresh_news); pages read what it saved."""
         return self._call("news", lambda: self.inner.news(pages), [], timeout=self.history_timeout, slow=True)
+
+    def billboard(self, day: date) -> list[dict]:
+        # published after the close and final by evening; a past day never changes
+        return self._swr(f"billboard:{day.isoformat()}", 1800 if day >= today_cn() - timedelta(days=1) else 86400, lambda: self.inner.billboard(day), [])
+
+    def moves(self, pages: int = 1) -> list[dict]:
+        """Background job only (services.refresh_moves)."""
+        return self._call("moves", lambda: self.inner.moves(pages), [], timeout=15, slow=True)
+
+    def stock_margin(self, code: str) -> dict[date, float]:
+        return self._swr(f"stock_margin:{code}", 3600, lambda: self.inner.stock_margin(code), {})
+
+    def org_trades(self, code: str) -> list[tuple[date, float]]:
+        return self._swr(f"org_trades:{code}", 1800, lambda: self.inner.org_trades(code), [])
 
     def board_history(self, code: str, days: int) -> list[tuple[date, float]]:
         return self._call("board_history", lambda: self.inner.board_history(code, days), [], timeout=15, slow=True)

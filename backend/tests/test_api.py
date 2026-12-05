@@ -432,6 +432,8 @@ def test_everything_a_user_sets_up_is_reachable_from_the_page(app_env, monkeypat
         assert any(r["kind"] == "POSITION_SHARE_MAX" and r["threshold"] == 0.2 for r in c.get("/api/rules").json()["rules"])
         assert c.put("/api/settings", json={"dd_stop": 0.1}).status_code == 400  # must sit beyond the cooling line
         assert c.put("/api/settings", json={"risk_per_trade": 0.2}).status_code == 400
+        got = c.put("/api/settings", json={"crowd_board_gain": 0.8, "crowd_margin_pct": 0.85}).json()
+        assert (got["crowd_board_gain"], got["crowd_margin_pct"]) == (0.8, 0.85)
         r = c.get("/api/risk").json()
         assert r["state"] in ("normal", "cooling", "reduce_only") and r["risk_pct"] == 0.008 and r["single_cap"] == 0.2
         size = c.get("/api/risk/size", params={"buy": 10, "stop": 9}).json()

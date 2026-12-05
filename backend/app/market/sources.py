@@ -11,7 +11,7 @@ import logging
 import math
 import re
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Callable
 
 import httpx
@@ -372,6 +372,69 @@ def em_global() -> list[dict]:
     return out
 
 
+# ------------------------------------------------------------------ dragon-tiger list, moves, per-share crowding
+
+def em_billboard(day: date) -> list[dict]:
+    """The exchanges' dragon-tiger list for `day`, one row per share (a share listed for several reasons
+    shows them all), with the net of the listed seats and of institution seats."""
+    rows = _em_rows("RPT_DAILYBILLBOARD_DETAILSNEW", f"(TRADE_DATE='{day:%Y-%m-%d}')", "BILLBOARD_NET_AMT")
+    org = {str(x.get("SECURITY_CODE")): _float(x.get("NET_BUY_AMT")) for x in _em_rows("RPT_ORGANIZATION_TRADE_DETAILS", f"(TRADE_DATE='{day:%Y-%m-%d}')", "NET_BUY_AMT")}
+    out: dict[str, dict] = {}
+    for x in rows:
+        code = str(x.get("SECURITY_CODE") or "")
+        if not code:
+            continue
+        row = out.setdefault(code, {"code": code, "name": x.get("SECURITY_NAME_ABBR") or "", "pct": _pct(x.get("CHANGE_RATE")),
+                                    "close": _num(x.get("CLOSE_PRICE")), "turnover_rate": _pct(x.get("TURNOVERRATE")),
+                                    "net": _float(x.get("BILLBOARD_NET_AMT")), "buy": _float(x.get("BILLBOARD_BUY_AMT")),
+                                    "sell": _float(x.get("BILLBOARD_SELL_AMT")), "org_net": org.get(code), "reasons": []})
+        if (why := x.get("EXPLANATION")) and why not in row["reasons"]:
+            row["reasons"].append(why)
+    return sorted(out.values(), key=lambda r: r["net"] or 0, reverse=True)
+
+
+def _em_rows(report: str, filt: str, sort: str, size: int = 500) -> list[dict]:
+    r = _get(EM_DATA, headers=EM_HEADERS, reportName=report, columns="ALL", sortColumns=sort, sortTypes=-1, pageSize=size, pageNumber=1, filter=filt)
+    return ((r.json().get("result") or {}).get("data")) or []
+
+
+def em_org_trades(code: str) -> list[tuple[date, float]]:
+    """Days the share was on the list with institution seats, newest first: (day, institutions' net buy)."""
+    rows = _em_rows("RPT_ORGANIZATION_TRADE_DETAILS", f'(SECURITY_CODE="{code}")', "TRADE_DATE", 30)
+    return [(date.fromisoformat(str(x["TRADE_DATE"])[:10]), v) for x in rows if (v := _float(x.get("NET_BUY_AMT"))) is not None]
+
+
+def em_stock_margin(code: str) -> dict[date, float]:
+    """A share's financing balance (yuan) for about the last year and a quarter."""
+    return _em_data("RPTA_WEB_RZRQ_GGMX", "DATE", "RZYE", today_cn() - timedelta(days=455), pages=2,
+                    extra=f'(SCODE="{code}")')
+
+
+# Intraday move types (Eastmoney 盘口异动), by the site's numbers.
+MOVE_TYPES = {8201: "火箭发射", 8202: "快速反弹", 8193: "大笔买入", 8194: "大笔卖出", 64: "有大买盘", 128: "有大卖盘", 8203: "高台跳水",
+              8204: "加速下跌", 4: "封涨停板", 8: "封跌停板", 16: "打开涨停板", 32: "打开跌停板"}
+
+
+def em_stock_changes(pages: int = 1, size: int = 1000) -> list[dict]:
+    """Today's intraday moves across the market, newest first: {time HH:MM:SS, code, name, kind, price, pct}."""
+    out = []
+    for page in range(pages):
+        r = _get("https://push2ex.eastmoney.com/getAllStockChanges", type=",".join(map(str, MOVE_TYPES)), pageindex=page, pagesize=size,
+                 ut=EM_EX_UT, dpt="wzchanges")
+        rows = ((r.json().get("data") or {}).get("allstock")) or []
+        for x in rows:
+            tm = str(_int(x.get("tm")) or 0).zfill(6)
+            info = str(x.get("i") or "").split(",")
+            kind = _int(x.get("t"))
+            if kind not in MOVE_TYPES:
+                continue
+            out.append({"time": f"{tm[:2]}:{tm[2:4]}:{tm[4:]}", "code": str(x.get("c") or ""), "name": x.get("n") or "", "kind": kind,
+                        "price": _num(info[0]) if info else None, "pct": _float(info[-1]) if len(info) > 1 else None})
+        if len(rows) < size:
+            break
+    return out
+
+
 # ------------------------------------------------------------------ fast news (7x24)
 # Each item: {id, at (Beijing, "YYYY-MM-DD HH:MM:SS"), title, body, stocks: [A-share codes], boards: [BK codes]}.
 # The stocks and boards are the ones the site itself tagged, not guessed from the text.
@@ -486,11 +549,11 @@ def csindex_perf(code: str, start: date, field: str) -> dict[date, float]:
     return out
 
 
-def _em_data(report: str, date_col: str, value_col: str, start: date, pages: int = 20) -> dict[date, float]:
+def _em_data(report: str, date_col: str, value_col: str, start: date, pages: int = 20, extra: str = "") -> dict[date, float]:
     out: dict[date, float] = {}
     for page in range(1, pages + 1):
         r = _get(EM_DATA, headers=EM_HEADERS, reportName=report, columns=f"{date_col},{value_col}", sortColumns=date_col, sortTypes=-1,
-                 pageSize=500, pageNumber=page, filter=f"({date_col}>='{start:%Y-%m-%d}')")
+                 pageSize=500, pageNumber=page, filter=f"({date_col}>='{start:%Y-%m-%d}'){extra}")
         res = r.json().get("result") or {}
         for row in res.get("data") or []:
             v = _float(row.get(value_col))
@@ -603,4 +666,8 @@ def market_chains() -> dict[str, Chain]:
         "board_flow": Chain([Source("东方财富", em_board_flow)]),
         "global": Chain([Source("东方财富", em_global)]),
         "news": Chain([Source("东方财富", em_news), Source("新浪", sina_news)]),
+        "billboard": Chain([Source("东方财富", em_billboard)]),
+        "moves": Chain([Source("东方财富", em_stock_changes)]),
+        "stock_margin": Chain([Source("东方财富", em_stock_margin)]),
+        "org_trades": Chain([Source("东方财富", em_org_trades)]),
     }

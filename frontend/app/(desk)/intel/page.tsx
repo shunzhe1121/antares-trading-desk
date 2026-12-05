@@ -5,8 +5,8 @@ import useSWRInfinite from "swr/infinite";
 import FlowChart from "@/components/intel/FlowChart";
 import NewsRules from "@/components/intel/NewsRules";
 import { Empty, ErrorNote, Page, PageHead, Plate, Readout, Segmented } from "@/components/ui";
-import { fetcher, useApi, type FlowBoard, type GlobalQuote, type HeatRow, type IntelFlows, type IntelHeat, type IntelNews, type NewsItem } from "@/lib/api";
-import { flow, pct } from "@/lib/format";
+import { fetcher, useApi, type FlowBoard, type GlobalQuote, type HeatRow, type IntelBillboard, type IntelFlows, type IntelHeat, type IntelMoves, type IntelNews, type NewsItem } from "@/lib/api";
+import { flow, pct, plainPct } from "@/lib/format";
 import { msg, t } from "@/lib/i18n";
 
 type Days = "1" | "3" | "7";
@@ -157,6 +157,82 @@ function Heat({ onPick }: { onPick: (name: string) => void }) {
   );
 }
 
+/** Today's intraday moves: your holdings by default, or the whole market. */
+function Moves({ onPick }: { onPick: (name: string) => void }) {
+  const [held, setHeld] = useState(true);
+  const { data } = useApi<IntelMoves>(`/api/intel/moves?held=${held}`, 60_000, true);
+  const rows = data?.items ?? [];
+  return (
+    <div>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <Segmented value={held ? "held" : "all"} onChange={(v) => setHeld(v === "held")} options={[{ value: "held", label: t("我的持仓") }, { value: "all", label: t("全市场") }]} />
+        {data?.day && <span className="text-[12px] tabular-nums text-ink-3">{data.day.slice(5).replace("-", "/")}</span>}
+      </div>
+      {data && !rows.length && <Empty>{held ? t("今天你的持仓还没有异动") : t("今天还没有异动")}</Empty>}
+      <ol className="max-h-[420px] overflow-y-auto pr-1 [scrollbar-width:thin]">
+        {rows.map((m) => (
+          <li key={`${m.time}${m.code}${m.kind}`} className="grid grid-cols-[52px_minmax(0,1fr)_auto_60px] items-center gap-3 border-t border-line py-2 text-[13px] first:border-t-0">
+            <span className="tabular-nums text-ink-3">{m.time.slice(0, 5)}</span>
+            <button onClick={() => onPick(m.name)} className={`truncate text-left hover:underline ${m.held ? "font-[700]" : ""}`}>{m.name}</button>
+            <span className="text-ink-2">{m.label}</span>
+            <span className="text-right tabular-nums" style={{ color: (m.pct ?? 0) >= 0 ? "var(--up)" : "var(--down)" }}>{m.pct === null ? "" : pct(m.pct, 2)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
+/** The exchanges' dragon-tiger list: who was listed, why, and the net of the listed seats and of institutions. */
+function Billboard({ onPick }: { onPick: (name: string) => void }) {
+  const { data } = useApi<IntelBillboard>("/api/intel/billboard", 600_000);
+  const [mine, setMine] = useState(false);
+  if (!data) return null;
+  if (!data.day) return <Empty>{t("龙虎榜暂时取不到")}</Empty>;
+  const rows = data.items.filter((r) => !mine || r.held);
+  return (
+    <div>
+      <div className="mb-4 flex items-center justify-between gap-3">
+        <span className="text-[12px] tabular-nums text-ink-2">{t("{d} · {n} 只", { d: data.day.slice(5).replace("-", "/"), n: data.items.length })}</span>
+        <Segmented value={mine ? "held" : "all"} onChange={(v) => setMine(v === "held")} options={[{ value: "all", label: t("全部") }, { value: "held", label: t("我的持仓") }]} />
+      </div>
+      {!rows.length && <Empty>{t("你的持仓不在今天的榜上")}</Empty>}
+      <div className="overflow-x-auto">
+        <table className="w-full min-w-[760px] text-[13px]">
+          <thead>
+            <tr className="text-left text-[12px] text-ink-3">
+              <th className="py-2 font-[500]">{t("股票")}</th>
+              <th className="py-2 text-right font-[500]">{t("涨跌")}</th>
+              <th className="py-2 text-right font-[500]">{t("换手")}</th>
+              <th className="py-2 text-right font-[500]">{t("榜上净买")}</th>
+              <th className="py-2 text-right font-[500]">{t("机构净买")}</th>
+              <th className="py-2 pl-6 font-[500]">{t("上榜原因")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.code} className="border-t border-line align-top">
+                <td className="py-2.5">
+                  <button onClick={() => onPick(r.name)} className={`hover:underline ${r.held ? "font-[750]" : ""}`}>{r.name}</button>
+                  {r.held && <span className="ml-1.5 rounded bg-ink px-1 text-[10px] font-[750] text-black">{t("持有")}</span>}
+                  <span className="ml-2 text-[11px] tabular-nums text-ink-3">{r.code}</span>
+                </td>
+                <td className="py-2.5 text-right tabular-nums" style={{ color: (r.pct ?? 0) >= 0 ? "var(--up)" : "var(--down)" }}>{r.pct === null ? "—" : pct(r.pct, 2)}</td>
+                <td className="py-2.5 text-right tabular-nums text-ink-2">{r.turnover_rate === null ? "—" : plainPct(r.turnover_rate)}</td>
+                <td className="py-2.5 text-right tabular-nums" style={{ color: (r.net ?? 0) >= 0 ? "var(--up)" : "var(--down)" }}>{flow(r.net)}</td>
+                <td className="py-2.5 text-right tabular-nums" style={{ color: r.org_net === null ? undefined : r.org_net >= 0 ? "var(--up)" : "var(--down)" }}>
+                  {r.org_net === null ? <span className="text-ink-3">—</span> : flow(r.org_net)}
+                </td>
+                <td className="py-2.5 pl-6 text-[12px] leading-5 text-ink-2">{r.reasons.join("；")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
 const LEVELS: { value: Level; label: string }[] = [
   { value: "l2", label: msg("二级行业") },
   { value: "l1", label: msg("一级行业") },
@@ -215,6 +291,11 @@ function Flows() {
  */
 export default function IntelPage() {
   const [q, setQ] = useState("");
+  // a name picked anywhere on the page searches the news and brings it into view
+  const pick = (name: string) => {
+    setQ(name);
+    document.getElementById("news")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
   const today = useApi<IntelHeat>("/api/intel/heat?days=1", 120_000).data;
   const mine = useApi<IntelNews>("/api/intel/news?held=true", 120_000).data;
   const todayCount = mine?.items.filter((n) => Date.now() - new Date(n.at.replace(" ", "T") + ":00+08:00").getTime() < 86_400_000).length;
@@ -230,19 +311,27 @@ export default function IntelPage() {
         </Plate>
         <div className="grid items-start gap-14 lg:grid-cols-[minmax(0,1.45fr)_minmax(0,1fr)] lg:gap-12">
           <Plate label={t("快讯")} help={t("东方财富 7×24 快讯，每两分钟更新；取不到时用新浪。标出的股票和板块是网站自己标的，你持有的亮起。点标题看全文。")}>
-            <Timeline q={q} setQ={setQ} />
+            <div id="news" className="scroll-mt-6">
+              <Timeline q={q} setQ={setQ} />
+            </div>
           </Plate>
           <div className="space-y-14">
             <Plate label={t("提及热度")} help={t("一段时间里有多少条快讯提到它，右边是和前一段时间比多了几条，小柱是近 7 天每天的条数。只是计数，不代表好坏。点名字在快讯里搜它。")}>
               <Heat onPick={setQ} />
             </Plate>
-            <Plate label={t("快讯提醒")} help={t("新快讯里出现你设的关键词、或者提到你持有的股票时推送。每两分钟看一次，同一批合成一条。")}>
-              <NewsRules compact />
+            <Plate label={t("盘口异动")} help={t("东方财富的盘口异动：火箭发射、高台跳水、加速下跌、快速反弹、大笔买卖、封板开板。每分钟更新，只在交易时间。")}>
+              <Moves onPick={pick} />
+            </Plate>
+            <Plate label={t("快讯和异动提醒")} help={t("新快讯里出现你设的关键词或人物、提到你持有的股票，或者你持有的股票出现急涨急跌、封板开板时推送。快讯每两分钟看一次、异动每分钟看一次，同一批合成一条。点关键词在快讯里搜，右边的数是 24 小时 / 7 天里提到的条数。")}>
+              <NewsRules compact onPick={pick} />
             </Plate>
           </div>
         </div>
         <Plate label={t("板块资金")} help={t("主力净流入（东方财富口径：大单加超大单的买入减卖出）。曲线是今天流入和流出最多的各 6 个板块，鼠标移上去看那一分钟的数；下面是今天、近 5 天、近 10 天的累计排名。你持有的板块加粗（二级行业才能对上）。")}>
           <Flows />
+        </Plate>
+        <Plate label={t("龙虎榜")} help={t("交易所每天收盘后公布的龙虎榜（傍晚出齐）。榜上净买是上榜席位买入减卖出，机构净买是其中机构专用席位的部分。只是公开的成交记录，不代表后面会怎么走。")}>
+          <Billboard onPick={pick} />
         </Plate>
       </div>
     </Page>

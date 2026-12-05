@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import date
 
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Header, HTTPException, UploadFile
@@ -216,6 +217,8 @@ class SettingsIn(BaseModel):
     cap_single: float | None = None
     cap_single_weak: float | None = None
     cap_total_weak: float | None = None
+    crowd_board_gain: float | None = None
+    crowd_margin_pct: float | None = None
     color_convention: str | None = None
 
 
@@ -246,6 +249,32 @@ def intel_flows(level: str = "l2", s: Session = Depends(get_session)):
     if level not in ("l1", "l2", "concept"):
         raise HTTPException(400, "level 只能是 l1、l2、concept")
     return plain(services.flows_payload(s, services.get_user(s), level))
+
+
+@router.get("/intel/moves")
+def intel_moves(held: bool = True, s: Session = Depends(get_session)):
+    """Today's intraday moves (盘口异动): the user's holdings by default, or the whole market."""
+    return plain(services.moves_payload(s, services.get_user(s), held))
+
+
+@router.get("/intel/billboard")
+def intel_billboard(s: Session = Depends(get_session)):
+    """The latest dragon-tiger list, holdings marked."""
+    return plain(services.billboard_payload(s, services.get_user(s)))
+
+
+@router.get("/intel/keywords")
+def intel_keywords(s: Session = Depends(get_session)):
+    """The user's news keywords with how many items mentioned each over 24 hours and 7 days."""
+    return services.keyword_counts(s, services.get_user(s))
+
+
+@router.get("/intel/crowding/{code}")
+def intel_crowding(code: str, s: Session = Depends(get_session)):
+    """The user's crowding rule checked for one share (plan cards)."""
+    if not re.fullmatch(r"\d{6}", code):
+        raise HTTPException(400, "需要 6 位股票代码")
+    return services.crowding_payload(s, services.get_user(s), code)
 
 
 @router.get("/intel/global")

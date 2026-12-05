@@ -22,8 +22,11 @@ RULE_LABELS = {
     "DRAWDOWN_TIER": "回撤进入冷静期",
     "NEWS_KEYWORD": "快讯提到关键词",
     "NEWS_HOLDING": "快讯提到持仓",
+    "MOVE_HOLDING": "持仓盘口异动",
 }
-NEWS_KINDS = ("NEWS_KEYWORD", "NEWS_HOLDING")  # fire per news item (news_alerts), not once a day (evaluate)
+# Rules that fire per batch of new items (news_alerts, move_alerts), not once a day (evaluate).
+NEWS_KINDS = ("NEWS_KEYWORD", "NEWS_HOLDING")
+BATCH_KINDS = NEWS_KINDS + ("MOVE_HOLDING",)
 
 DEFAULT_RULES = [
     ("POSITION_SHARE_MAX", "", 0.40, "单只股票不超过净资产 40%"),
@@ -32,6 +35,7 @@ DEFAULT_RULES = [
     ("DAILY_DRAWDOWN_MAX", "", 0.02, "当日亏损不超过净资产 2%"),
     ("DRAWDOWN_TIER", "", 0.10, "净资产距高点回撤 10% 进入冷静期"),
     ("NEWS_HOLDING", "", 0.0, "快讯里提到你持有的股票"),
+    ("MOVE_HOLDING", "", 0.0, "你持有的股票出现急涨急跌、封板开板"),
 ]
 FIRST_KINDS = {"POSITION_SHARE_MAX", "LEVERAGE_MAX", "MAINT_RATIO_MIN", "DAILY_DRAWDOWN_MAX"}  # defaults before offers were tracked
 
@@ -74,7 +78,7 @@ def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: 
     msgs = []
     conn = load_connections(s, user)
     for rule in s.scalars(select(AlertRule).where(AlertRule.user_id == user.id, AlertRule.enabled.is_(True))):
-        if rule.id in fired_today or rule.kind in NEWS_KINDS:
+        if rule.id in fired_today or rule.kind in BATCH_KINDS:
             continue
         msg = None
         if rule.kind in ("PRICE_BELOW", "PRICE_ABOVE"):
@@ -144,13 +148,34 @@ def news_alerts(s: Session, user: User, items: list[dict], held: dict[str, str],
         else:
             hit = [it for it in items if set(it["stocks"]) & set(held)]
             head = "快讯提到你持有的 " + "、".join(sorted({held[c] for it in hit for c in it["stocks"] if c in held}))
-        if not hit:
-            continue
-        lines = [f"{it['at']:%H:%M} {it['title']}" for it in hit[-5:]]
-        msg = head + "：\n" + "\n".join(lines) + (f"\n…另有 {len(hit) - 5} 条" if len(hit) > 5 else "")
-        title = f"[Antares] {RULE_LABELS[rule.kind]}"
-        pushed = push(conn, title, msg) if send else False
-        s.add(AlertEvent(user_id=user.id, rule_id=rule.id, fired_on=today, message=f"{title} {msg}", pushed=pushed))
-        msgs.append(msg)
+        if hit:
+            msgs.append(_batch(s, user, conn, rule, head, [f"{it['at']:%H:%M} {it['title']}" for it in hit], today, send))
     s.flush()
     return msgs
+
+
+# Moves worth a push: sharp runs and drops, limit sealed or opened. Big orders alone come too often.
+MOVE_PUSH = {8201, 8202, 8203, 8204, 4, 8, 16, 32}
+
+
+def move_alerts(s: Session, user: User, moves: list[dict], held: dict[str, str], today: date, send: bool = True) -> list[str]:
+    """Remind about intraday moves of shares the user holds (MOVE_HOLDING), one message per batch."""
+    from ..market.sources import MOVE_TYPES
+
+    rule = s.scalar(select(AlertRule).where(AlertRule.user_id == user.id, AlertRule.kind == "MOVE_HOLDING", AlertRule.enabled.is_(True)))
+    hit = [m for m in moves if m["code"] in held and m["kind"] in MOVE_PUSH]
+    if not rule or not hit:
+        return []
+    lines = [f"{m['time'][:5]} {held[m['code']]} {MOVE_TYPES[m['kind']]}" + (f" {m['pct']:+.2%}" if m.get("pct") is not None else "") for m in hit]
+    msg = _batch(s, user, load_connections(s, user), rule, "你持有的股票盘口异动", lines, today, send)
+    s.flush()
+    return [msg]
+
+
+def _batch(s: Session, user: User, conn, rule: AlertRule, head: str, lines: list[str], today: date, send: bool) -> str:
+    """One push for a batch of items: the last five lines and how many more."""
+    msg = head + "：\n" + "\n".join(lines[-5:]) + (f"\n…另有 {len(lines) - 5} 条" if len(lines) > 5 else "")
+    title = f"[Antares] {RULE_LABELS[rule.kind]}"
+    pushed = push(conn, title, msg) if send else False
+    s.add(AlertEvent(user_id=user.id, rule_id=rule.id, fired_on=today, message=f"{title} {msg}", pushed=pushed))
+    return msg

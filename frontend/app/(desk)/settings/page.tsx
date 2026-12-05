@@ -113,7 +113,7 @@ function LimitsPlate() {
   );
 }
 
-type RuleKey = "risk" | "cool" | "days" | "stop" | "single" | "singleWeak" | "totalWeak";
+type RuleKey = "risk" | "cool" | "days" | "stop" | "single" | "singleWeak" | "totalWeak" | "crowdBoard" | "crowdMargin";
 const RULE_FIELDS: [RuleKey, keyof Limits, number][] = [
   ["risk", "risk_per_trade", 100],
   ["cool", "dd_cool", 100],
@@ -122,6 +122,8 @@ const RULE_FIELDS: [RuleKey, keyof Limits, number][] = [
   ["single", "cap_single", 100],
   ["singleWeak", "cap_single_weak", 100],
   ["totalWeak", "cap_total_weak", 100],
+  ["crowdBoard", "crowd_board_gain", 100],
+  ["crowdMargin", "crowd_margin_pct", 100],
 ];
 
 /** The user's own trading rules: single-trade risk (sizes the plan cards), the drawdown tiers (the banner on
@@ -129,7 +131,7 @@ const RULE_FIELDS: [RuleKey, keyof Limits, number][] = [
 function RulesPlate() {
   const { data, mutate } = useApi<Limits>("/api/settings");
   const net = useApi<{ margin: Margin }>("/api/positions").data?.margin.net_asset ?? 0;
-  const [form, setForm] = useState<Record<RuleKey, string>>({ risk: "", cool: "", days: "", stop: "", single: "", singleWeak: "", totalWeak: "" });
+  const [form, setForm] = useState<Record<RuleKey, string>>({ risk: "", cool: "", days: "", stop: "", single: "", singleWeak: "", totalWeak: "", crowdBoard: "", crowdMargin: "" });
   useEffect(() => {
     if (data) setForm(Object.fromEntries(RULE_FIELDS.map(([k, key, mul]) => [k, (+((Number(data[key]) || 0) * mul).toFixed(2)).toString()])) as Record<RuleKey, string>);
   }, [data]);
@@ -143,7 +145,7 @@ function RulesPlate() {
   return (
     <Plate
       label={t("我的规则")}
-      help={t("这些规则只用来提醒，不会拦任何操作。单笔风险决定计划卡算出的买入股数：止损出局最多亏这么多。净资产从高点回撤到冷静线，进入冷静期：提醒不入金、不补仓，计划卡的单笔风险减半；回撤到只减不加线，提醒只减不加，回到冷静线以内解除。回撤按单位净值算，入金不会把它填平。冷静线和单只上限也是提醒页的两条推送线，在那里关掉就不再提醒。市场环境偏弱时改用弱势的两个上限。")}
+      help={t("这些规则只用来提醒，不会拦任何操作。单笔风险决定计划卡算出的买入股数：止损出局最多亏这么多。净资产从高点回撤到冷静线，进入冷静期：提醒不入金、不补仓，计划卡的单笔风险减半；回撤到只减不加线，提醒只减不加，回到冷静线以内解除。回撤按单位净值算，入金不会把它填平。冷静线和单只上限也是提醒页的两条推送线，在那里关掉就不再提醒。市场环境偏弱时改用弱势的两个上限。拥挤度：计划卡里的股票所在板块近 3 个月涨幅超过第一个数、或者融资余额在近 1 年里的分位超过第二个数、或者近 5 个交易日龙虎榜上机构净卖出，就亮起提醒。")}
     >
       <Row title={t("单笔风险")} note={net ? t("按今天净资产约 {v} 元", { v: yuan(riskYuan) }) : undefined}>
         {field("risk", t("% 净资产"))}
@@ -156,6 +158,12 @@ function RulesPlate() {
       </Row>
       <Row title={t("只减不加")}>{field("stop", t("% 回撤"))}</Row>
       <Row title={t("单只上限")}>{field("single", t("% 净资产"))}</Row>
+      <Row title={t("拥挤度")}>
+        <span className="flex max-w-[280px] gap-4">
+          {field("crowdBoard", t("% 板块 3 月涨幅"), 140)}
+          {field("crowdMargin", t("% 融资分位"), 140)}
+        </span>
+      </Row>
       <Row
         title={t("环境偏弱时")}
         action={

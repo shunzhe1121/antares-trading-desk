@@ -12,7 +12,7 @@ from sqlalchemy import select
 from . import services
 from . import connections
 from .alerts.notifier import push
-from .alerts.rules import evaluate, news_alerts
+from .alerts.rules import evaluate, move_alerts, news_alerts
 from .config import get_settings
 from .db import session_scope
 from .importers import parse_bridge_snapshot, parse_broker_export
@@ -158,8 +158,31 @@ def refresh_news(send: bool = True) -> list[dict]:
         _news_lock.release()
 
 
+def refresh_moves(send: bool = True, force: bool = False) -> list[dict]:
+    """Intraday moves every minute in the session (and once on startup); the holder's shares get a push
+    (MOVE_HOLDING), except for the moves loaded when catching up on a day."""
+    now = now_cn()
+    if not force and not (now.weekday() < 5 and time(9, 25) <= now.time() <= time(15, 2)):
+        return []
+    try:
+        with session_scope() as s:
+            day = services.market_day(s)
+            if now.time() < time(9, 25) and day == now.date():  # before the auction the site still shows the last session
+                day = services.trading_days(s, day - timedelta(days=14), day - timedelta(days=1))[-1]
+        new, catching_up = services.refresh_moves(day)
+        if new and not catching_up:
+            with session_scope() as s:
+                user = services.get_user(s)
+                move_alerts(s, user, new, services.held_names(s, user), now.date(), send=send)
+        return new
+    except Exception:
+        log.exception("moves refresh failed")
+        return []
+
+
 def refresh_market_soon() -> None:
     threading.Thread(target=refresh_market, kwargs={"force": True}, name="market-refresh", daemon=True).start()
+    threading.Thread(target=refresh_moves, kwargs={"force": True}, name="moves-refresh", daemon=True).start()
 
 
 def close_review(send: bool = True) -> dict | None:
@@ -240,6 +263,7 @@ def start_scheduler() -> BackgroundScheduler:
     sched.add_job(refresh_prices, "interval", minutes=30, id="prices")
     sched.add_job(refresh_market, "cron", day_of_week="mon-fri", hour="9-15", minute="*/3", id="market")
     sched.add_job(refresh_news, "interval", minutes=NEWS_EVERY_MINUTES, id="news", next_run_time=now_cn())
+    sched.add_job(refresh_moves, "cron", day_of_week="mon-fri", hour="9-15", minute="*", id="moves")
     # 40 minutes after the A-share close (app/clock.py); Hong Kong, US and crypto get their own job when those assets arrive
     sched.add_job(after_close, "cron", id="after_close", **review_time("cn").cron())
     sched.add_job(weekly_report, "cron", day_of_week="fri", hour=16, minute=0, id="weekly")
