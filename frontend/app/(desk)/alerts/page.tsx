@@ -3,12 +3,12 @@
 import { Trash2 } from "lucide-react";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { ActionButton, Empty, ErrorNote, Field, Page, PageHead, Plate, Readout, Segmented, Switch, inputClass, textareaClass } from "@/components/ui";
-import { send, useApi, type Dashboard, type Margin, type Position, type PositionSize, type Risk } from "@/lib/api";
+import { send, useApi, type Dashboard, type Margin, type Position, type PositionSize, type Risk, type Rule } from "@/lib/api";
+import NewsRules, { NEWS_KINDS } from "@/components/intel/NewsRules";
 import { msg, t } from "@/lib/i18n";
 import { todayCn } from "@/lib/format";
 import { yuan } from "@/components/desk/data";
 
-type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean; price: number | null; name: string | null };
 type Rules = { kinds: Record<string, string>; rules: Rule[] };
 type Event = { at: string; message: string; pushed: boolean };
 type Sig = { at: string; strategy: string; code: string; side: string; price: number | null; reason: string };
@@ -296,8 +296,9 @@ export default function Alerts() {
   const [price, setPrice] = useState<{ code: string; kind: "PRICE_BELOW" | "PRICE_ABOVE"; threshold: string }>({ code: "", kind: "PRICE_BELOW", threshold: "" });
   const [plan, setPlan] = useState({ code: "", buy_price: "", stop_price: "", target_price: "", reason: "" });
 
-  const list = rules.data?.rules ?? [];
-  const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !list.some((r) => r.kind === k));
+  // news rules have no line to drag: they live in their own plate (NewsRules)
+  const list = (rules.data?.rules ?? []).filter((r) => !NEWS_KINDS.includes(r.kind));
+  const missing = Object.entries(rules.data?.kinds ?? {}).filter(([k]) => !k.startsWith("PRICE") && !NEWS_KINDS.includes(k) && !list.some((r) => r.kind === k));
   const breached = useMemo(() => list.filter((r) => r.enabled && reading(r, pos.data, dash.data, risk.data).bad).length, [list, pos.data, dash.data, risk.data]);
   const today = todayCn();
   const firedToday = (events.data ?? []).filter((e) => e.at.startsWith(today)).length;
@@ -372,6 +373,10 @@ export default function Alerts() {
               {t("添加")}
             </ActionButton>
           </div>
+        </Plate>
+
+        <Plate label={t("快讯提醒")} help={t("新快讯里出现你设的关键词、或者提到你持有的股票时推送。每两分钟看一次，同一批合成一条。")}>
+          <NewsRules />
         </Plate>
 
         {/* two columns on wide screens: write a plan on the left, see what fired on the right */}

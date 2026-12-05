@@ -8,7 +8,7 @@ from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
 
-from sqlalchemy import delete, event as sa_event, func, select
+from sqlalchemy import delete, event as sa_event, func, or_, select
 from sqlalchemy.orm import Session
 
 from .config import get_settings
@@ -921,6 +921,137 @@ def market_env_cached(s: Session, user: User) -> dict:
     env = market_env_payload(s, user)
     _env_cache["env"] = (_time.monotonic(), env)
     return env
+
+
+# ---------------------------------------------------------------- intel (fast news, mentions, flows)
+# Facts only: what was reported, how often shares and boards came up, where money moved. Nothing here
+# ranks anything as worth buying (AGENTS.md, product boundary).
+
+NEWS_KEEP_DAYS = 30
+NEWS_BACKFILL_PAGES = 8  # an empty store first loads ~800 items, about a week
+
+
+def _news_dict(n) -> dict:
+    return {"id": n.id, "at": n.at, "title": n.title, "body": n.body, "stocks": [c for c in n.stocks.split(",") if c],
+            "boards": [c for c in n.boards.split(",") if c], "source": n.source}
+
+
+def refresh_news(s: Session) -> list[dict]:
+    """Save new fast-news items and the names of shares and boards they tag; returns the new items, oldest
+    first. Background jobs only."""
+    from .models import NewsItem
+
+    p = get_provider()
+    empty = s.scalar(select(NewsItem.id).limit(1)) is None
+    got = p.news(NEWS_BACKFILL_PAGES if empty else 1)
+    if not got:
+        return []
+    have = set(s.scalars(select(NewsItem.id).where(NewsItem.id.in_([g["id"] for g in got]))))
+    new = []
+    for g in got:
+        if g["id"] in have or not g["at"]:
+            continue
+        try:
+            at = datetime.strptime(g["at"][:19], "%Y-%m-%d %H:%M:%S")
+        except ValueError:
+            continue
+        have.add(g["id"])
+        s.add(NewsItem(id=g["id"], at=at, title=g["title"][:256], body=g["body"], stocks=",".join(g["stocks"])[:256],
+                       boards=",".join(g["boards"])[:256], source=g["source"]))
+        new.append({**g, "at": at})
+    s.execute(delete(NewsItem).where(NewsItem.at < now_cn().replace(tzinfo=None) - timedelta(days=NEWS_KEEP_DAYS)))
+    _learn_names(s, {c for g in new for c in g["stocks"]})
+    s.flush()
+    return sorted(new, key=lambda g: g["at"])
+
+
+def _learn_names(s: Session, codes: set[str]) -> None:
+    """Names for share codes the news tagged, kept in security_names (asked once per code)."""
+    known = set(s.scalars(select(SecurityName.code).where(SecurityName.code.in_(codes)))) if codes else set()
+    missing = sorted(codes - known)
+    if not missing:
+        return
+    for code, q in get_provider().quotes(missing).items():
+        if q.get("name"):
+            s.add(SecurityName(code=code, name=q["name"]))
+
+
+def _board_names(p) -> dict[str, str]:
+    return {b["code"]: b["name"] for lv in ("l1", "l2", "concept") for b in p.boards(lv)}
+
+
+def held_names(s: Session, user: User) -> dict[str, str]:
+    """Codes the user holds now, with names."""
+    ctx = build_context(s, user, lookback_days=5)
+    return {p["code"]: p["name"] for p in positions_payload(ctx, s, user)["positions"]}
+
+
+def news_payload(s: Session, user: User, before: str | None = None, query: str = "", held_only: bool = False, limit: int = 60) -> dict:
+    """The fast-news timeline, newest first; `before` (an item's time) pages back. Items tagging a share the
+    user holds carry it in `held`."""
+    from .models import NewsItem
+
+    held = held_names(s, user)
+    q = select(NewsItem).order_by(NewsItem.at.desc())
+    if before:
+        q = q.where(NewsItem.at < datetime.fromisoformat(before))
+    if query:
+        q = q.where(NewsItem.title.contains(query) | NewsItem.body.contains(query))
+    if held_only:
+        if not held:
+            return {"items": [], "held": held}
+        q = q.where(or_(*[NewsItem.stocks.contains(c) for c in held]))
+    names = {n.code: n.name for n in s.scalars(select(SecurityName))}
+    boards = _board_names(get_provider())
+    items = []
+    for n in s.scalars(q.limit(limit)):
+        d = _news_dict(n)
+        items.append({**d, "at": n.at.isoformat(sep=" ", timespec="minutes"),
+                      "stocks": [{"code": c, "name": names.get(c, c), "held": c in held} for c in d["stocks"]],
+                      "boards": [{"code": c, "name": boards.get(c, c)} for c in d["boards"]]})
+    return {"items": items, "held": sorted(held)}
+
+
+def heat_payload(s: Session, user: User, days: int = 1) -> dict:
+    """Shares and boards by how many fast-news items mentioned them (engine/intel.mention_heat)."""
+    from .engine.intel import mention_heat
+    from .models import NewsItem
+
+    now = now_cn().replace(tzinfo=None)
+    span = max(days, 7) * 2
+    items = [_news_dict(n) for n in s.scalars(select(NewsItem).where(NewsItem.at >= now - timedelta(days=span)))]
+    held = held_names(s, user)
+    names = {n.code: n.name for n in s.scalars(select(SecurityName))}
+    boards = _board_names(get_provider())
+    stocks = [{**h, "name": names.get(h["code"], h["code"]), "held": h["code"] in held} for h in mention_heat(items, now, "stocks", days)]
+    bks = [{**h, "name": boards.get(h["code"], h["code"])} for h in mention_heat(items, now, "boards", days)]
+    return {"days": days, "items": len([i for i in items if i["at"] >= now - timedelta(days=days)]), "stocks": stocks, "boards": bks}
+
+
+FLOW_CURVES = 6  # boards with a minute curve on each side (most in, most out)
+
+
+def flows_payload(s: Session, user: User, level: str = "l2") -> dict:
+    """Main-force net inflow by board: today with minute curves for the ends, and 5 / 10-day totals. The
+    boards the user's holdings sit in are marked."""
+    p = get_provider()
+    rows = [b for b in p.boards(level) if b.get("inflow") is not None]
+    # holdings carry second-level industry tags, so only that level can mark them
+    held_boards = set(p.industries(list(held_names(s, user))).values()) if level == "l2" else set()
+    by_today = sorted(rows, key=lambda b: b["inflow"], reverse=True)
+    ends = by_today[:FLOW_CURVES] + [b for b in by_today[-FLOW_CURVES:] if b not in by_today[:FLOW_CURVES]]
+    pick = lambda b: {"code": b["code"], "name": b["name"], "pct": b["pct"], "inflow": b["inflow"], "inflow5": b.get("inflow5"),  # noqa: E731
+                      "inflow10": b.get("inflow10"), "held": b["name"] in held_boards}
+    def top(key, rev):
+        have = [b for b in rows if b.get(key) is not None]
+        return [pick(b) for b in sorted(have, key=lambda b: b[key], reverse=rev)[:10]]
+    return {
+        "level": level,
+        "curves": [{**pick(b), "minutes": p.board_flow(b["code"])} for b in ends],
+        "today": {"in": top("inflow", True), "out": top("inflow", False)},
+        "days5": {"in": top("inflow5", True), "out": top("inflow5", False)},
+        "days10": {"in": top("inflow10", True), "out": top("inflow10", False)},
+    }
 
 
 def _save_board_day(s: Session, day: date, boards: list[dict], level: str) -> None:

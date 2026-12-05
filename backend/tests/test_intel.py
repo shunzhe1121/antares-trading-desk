@@ -1,0 +1,129 @@
+"""Market intel: fast news, mention heat, keyword and holding reminders, board flows, outside markets."""
+
+import json
+from datetime import date, datetime, timedelta
+
+from app.engine.intel import matches, mention_heat
+
+from .test_engine import _Resp
+
+NOW = datetime(2026, 3, 6, 15, 0)
+
+
+def item(hours_ago, stocks=(), boards=(), title="t", body=""):
+    return {"at": NOW - timedelta(hours=hours_ago), "stocks": list(stocks), "boards": list(boards), "title": title, "body": body}
+
+
+def test_mention_heat_counts_items_not_tags_and_compares_with_before():
+    items = [item(1, ["600519", "600519"]), item(5, ["600519", "000858"]), item(30, ["600519"]), item(30, ["000858"]), item(40, ["000858"])]
+    heat = mention_heat(items, NOW, "stocks", 1)
+    assert [(h["code"], h["count"], h["previous"]) for h in heat] == [("600519", 2, 1), ("000858", 1, 2)]
+    # the per-day trend spans a week whatever the window, oldest first
+    assert heat[0]["daily"][-2:] == [1, 2] and len(heat[0]["daily"]) == 7
+
+
+def test_keyword_matches_title_or_body_ignoring_case():
+    it = item(0, title="英伟达发布新 GPU", body="Blackwell 出货")
+    assert matches(it, "英伟达") and matches(it, "blackwell ") and not matches(it, "AMD") and not matches(it, "  ")
+
+
+def test_news_sources_keep_a_share_and_board_tags(monkeypatch):
+    from app.market import sources
+
+    em = {"data": {"sortEnd": "", "fastNewsList": [
+        {"code": "202603061", "showTime": "2026-03-06 10:01:00", "title": "比亚迪工厂投产", "summary": "【比亚迪工厂投产】正文",
+         "stockList": ["0.002594", "116.01211", "90.BK0486"]}]}}
+    sina = {"result": {"data": {"feed": {"list": [
+        {"id": 9, "create_time": "2026-03-06 10:02:00", "rich_text": "【茅台提价】<b>正文</b>",
+         "ext": json.dumps({"stocks": [{"market": "cn", "symbol": "sh600519"}, {"market": "us", "symbol": "NVDA"}]})}]}}}}
+    monkeypatch.setattr(sources.httpx, "get", lambda url, params=None, **kw: _Resp(em if "eastmoney" in url else sina))
+    got = sources.em_news()[0]
+    assert (got["id"], got["stocks"], got["boards"]) == ("em:202603061", ["002594"], ["BK0486"])
+    got = sources.sina_news()[0]
+    assert (got["title"], got["body"], got["stocks"]) == ("茅台提价", "【茅台提价】正文", ["600519"])
+
+
+def test_board_flow_and_outside_markets_shapes(monkeypatch):
+    from app.market import sources
+
+    def fake(url, params=None, **kw):
+        if "fflow" in url:
+            return _Resp({"data": {"klines": ["2026-03-06 09:31,40481620.0,-1", "2026-03-06 15:00,1146541987.0,-5"]}})
+        return _Resp({"data": {"diff": [{"f12": "SPX", "f13": 100, "f2": 7297.07, "f3": -1.47, "f124": 1772800000}]}})
+
+    monkeypatch.setattr(sources.httpx, "get", fake)
+    assert sources.em_board_flow("BK1453") == [("09:31", 40481620.0), ("15:00", 1146541987.0)]
+    g = sources.em_global()
+    assert g[0]["name"] == "标普500" and g[0]["pct"] == -0.0147 and g[0]["at"].startswith("2026-03-")
+
+
+def test_news_refresh_reminds_on_keywords_and_holdings(app_env):
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
+
+    from app import config, db, jobs, services
+    from app.market.demo import DemoProvider
+    from app.models import AlertEvent, AlertRule, NewsItem
+
+    demo = DemoProvider()
+    app_env.set_provider(demo)
+    config.get_settings.cache_clear()
+    from app.main import app
+
+    with TestClient(app):  # startup fills the demo trader, so there are holdings
+        pass
+    with db.session_scope() as s:
+        user = services.get_user(s)
+        services.settings_payload(s, user)  # default rules, NEWS_HOLDING among them
+        s.add(AlertRule(user_id=user.id, kind="NEWS_KEYWORD", code="", threshold=0.0, note="茅台"))
+    first = jobs.refresh_news(send=False)
+    assert len(first) > 50
+    with db.session_scope() as s:
+        news_rules = select(AlertRule.id).where(AlertRule.kind.in_(["NEWS_KEYWORD", "NEWS_HOLDING"]))
+        assert not s.scalars(select(AlertEvent).where(AlertEvent.rule_id.in_(news_rules))).all()  # the first load is backfill
+        newest = s.scalar(select(NewsItem).order_by(NewsItem.at.desc()))
+        stamp = newest.at + timedelta(minutes=5)
+    # two new items arrive: one names the keyword, one tags a share the demo trader holds
+    with db.session_scope() as s:
+        held = services.held_names(s, services.get_user(s))
+    code = sorted(held)[0]
+    fresh = [{"id": "x1", "at": f"{stamp:%Y-%m-%d %H:%M:%S}", "title": "贵州茅台提价", "body": "", "stocks": [], "boards": [], "source": "t"},
+             {"id": "x2", "at": f"{stamp:%Y-%m-%d %H:%M:%S}", "title": "某公司公告", "body": "", "stocks": [code], "boards": [], "source": "t"}]
+    demo.news = lambda pages=1: fresh
+    assert [n["id"] for n in jobs.refresh_news(send=False)] == ["x1", "x2"]
+    assert jobs.refresh_news(send=False) == []  # already saved
+    with db.session_scope() as s:
+        msgs = [e.message for e in s.scalars(select(AlertEvent))]
+    assert any("快讯提到「茅台」" in m and "贵州茅台提价" in m for m in msgs)
+    assert any("快讯提到你持有的" in m and held[code] in m for m in msgs)
+
+
+def test_intel_api(app_env):
+    from fastapi.testclient import TestClient
+
+    from app import config, jobs
+    from app.market.demo import DemoProvider
+
+    app_env.set_provider(DemoProvider())
+    config.get_settings.cache_clear()
+    from app.main import app
+
+    with TestClient(app) as c:
+        jobs.refresh_news(send=False)
+        news = c.get("/api/intel/news").json()
+        assert len(news["items"]) == 60 and news["items"][0]["at"] >= news["items"][-1]["at"]
+        older = c.get("/api/intel/news", params={"before": news["items"][-1]["at"]}).json()["items"]
+        assert older and older[0]["at"] < news["items"][-1]["at"]
+        assert all("板块" in i["title"] or "板块" in i["body"] for i in c.get("/api/intel/news", params={"q": "板块"}).json()["items"])
+        held = c.get("/api/intel/news", params={"held": True}).json()
+        assert all(any(st["held"] for st in i["stocks"]) for i in held["items"])
+        heat = c.get("/api/intel/heat", params={"days": 7}).json()
+        assert heat["stocks"] and heat["stocks"][0]["name"] != heat["stocks"][0]["code"] and heat["boards"][0]["name"]
+        assert c.get("/api/intel/heat", params={"days": 2}).status_code == 400
+        flows = c.get("/api/intel/flows").json()
+        assert len(flows["curves"]) == 12 and flows["curves"][0]["minutes"] and len(flows["days10"]["in"]) == 10
+        assert flows["today"]["in"][0]["inflow"] >= flows["today"]["in"][-1]["inflow"]
+        assert len(c.get("/api/intel/global").json()["items"]) == 10
+        r = c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": "  英伟达 "}).json()
+        assert c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": " "}).status_code == 400
+        assert any(x["kind"] == "NEWS_KEYWORD" and x["note"] == "英伟达" for x in c.get("/api/rules").json()["rules"]) and r

@@ -7,7 +7,7 @@ import hashlib
 import math
 import random
 from datetime import date, datetime, timedelta
-from ..clock import today_cn
+from ..clock import now_cn, today_cn
 
 # Large, widely held names, so the demo reads naturally; prices and moves are invented.
 STOCKS = {
@@ -188,7 +188,7 @@ class DemoProvider:
             pct = self._board_pct(name, day)
             r = _rng("boardinfo", name, day)
             out.append({"code": f"BK9{ {'l1': 1, 'l2': 2, 'concept': 3}[level] }{i:02d}", "name": name, "pct": pct,
-                        "inflow": r.gauss(0, 8e8), "up": r.randint(5, 60), "down": r.randint(5, 60), "leader": None, "leader_pct": None})
+                        "inflow": (f := r.gauss(0, 8e8)), "inflow5": f * 2.4 + r.gauss(0, 1.5e9), "inflow10": f * 3.5 + r.gauss(0, 3e9), "up": r.randint(5, 60), "down": r.randint(5, 60), "leader": None, "leader_pct": None})
         out.sort(key=lambda b: b["pct"], reverse=not ascending)
         return out[:top] if top is not None else out
 
@@ -200,6 +200,56 @@ class DemoProvider:
 
     def industries(self, codes):
         return {c: STOCKS[c][2] for c in codes if c in STOCKS and STOCKS[c][2]}
+
+    def board_flow(self, code):
+        """A random walk ending at the board's inflow for the day."""
+        board = next((b for lv in ("l1", "l2", "concept") for b in self.boards(lv) if b["code"] == code), None)
+        if board is None:
+            return []
+        r = _rng("flow", code, self.m.days[-1])
+        times = [f"{h:02d}:{m:02d}" for h, m in [(9, 30 + i) for i in range(1, 30)] + [(10 + i // 60, i % 60) for i in range(0, 90)]
+                 + [(13 + i // 60, i % 60) for i in range(1, 121)]]
+        walk, v = [], 0.0
+        for _ in times:
+            v += r.gauss(0, abs(board["inflow"]) / 25 + 2e7)
+            walk.append(v)
+        shift = board["inflow"] - walk[-1]
+        return [(t, round(w + shift * (i + 1) / len(walk), 0)) for i, (t, w) in enumerate(zip(times, walk))]
+
+    def global_quotes(self):
+        r = _rng("global", self.m.days[-1])
+        base = [("100.SPX", "标普500", 6100), ("100.NDX", "纳斯达克", 21500), ("100.DJIA", "道琼斯", 44000), ("100.HSI", "恒生指数", 21000),
+                ("104.CN00Y", "A50期指", 13400), ("102.CL00Y", "原油", 71.5), ("101.GC00Y", "黄金", 2650), ("133.USDCNH", "离岸人民币", 7.21),
+                ("100.N225", "日经225", 39000), ("100.KS11", "韩国综指", 2550)]
+        return [{"code": c, "name": n, "price": round(p * (1 + (m := r.gauss(0, 0.009))), 4 if p < 10 else 2), "pct": m,
+                 "at": f"{self.m.days[-1].isoformat()} 15:00"} for c, n, p in base]
+
+    def news(self, pages=1):
+        """Invented headlines about the demo's own shares and boards, a few per hour over the last days."""
+        out = []
+        boards = self.boards("l1")
+        names = list(STOCKS.items())
+        templates = ["{n}公告：拟回购公司股份，金额不超过{v}亿元", "{n}：前三季度营收同比增长{p}%", "{b}板块午后走强，多股涨超5%",
+                     "{n}获{k}家机构调研", "{b}板块资金净流入居前", "{n}股东拟减持不超过{p2}%股份", "统计局：{m}月CPI同比上涨{c}%",
+                     "央行开展{v}00亿元逆回购操作", "{n}子公司签订重大合同，金额{v}亿元"]
+        now = now_cn().replace(tzinfo=None, second=0, microsecond=0)
+        for back in range(5):  # the last five days up to now, news comes on weekends too
+            d = (now - timedelta(days=back)).date()
+            r = _rng("news", d)
+            for i in range(r.randint(18, 28)):
+                code, (name, _, _) = r.choice(names)
+                b = r.choice(boards)
+                tpl = r.choice(templates)
+                title = tpl.format(n=name, b=b["name"], v=r.randint(1, 30), p=r.randint(3, 60), k=r.randint(20, 120), p2=r.randint(1, 3),
+                                   m=r.randint(1, 12), c=round(r.uniform(-0.5, 1.5), 1))
+                hh, mm = r.randint(7, 22), r.randint(0, 59)
+                if datetime(d.year, d.month, d.day, hh, mm) > now:
+                    continue
+                out.append({"id": f"demo:{d.isoformat()}:{i}", "at": f"{d.isoformat()} {hh:02d}:{mm:02d}:00", "title": title,
+                            "body": f"【{title}】这是演示数据里编出来的快讯。", "stocks": [code] if "{n}" in tpl else [],
+                            "boards": [b["code"]] if "{b}" in tpl else [], "source": "演示数据"})
+        out.sort(key=lambda x: x["at"], reverse=True)
+        return out
 
     def env_series(self, key, start):
         """Invented environment series over the demo's days: valuation and yield drift slowly, the margin

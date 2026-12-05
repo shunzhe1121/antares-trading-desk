@@ -83,6 +83,14 @@ export function turnover(v: number): string {
   return v >= 1e12 ? `${(v / 1e12).toFixed(2)} 万亿` : `${Math.round(v / 1e8).toLocaleString("zh-CN")} 亿`; // i18n-ignore
 }
 
+/** A signed flow of money: "+19.44 亿" / "−4,320 万", or "+1.94B" / "−43.2M". */
+export function flow(v: number): string {
+  const sign = v > 0 ? "+" : v < 0 ? "−" : "";
+  const a = Math.abs(v);
+  if (current === "en") return sign + (a >= 1e9 ? `${(a / 1e9).toFixed(2)}B` : a >= 1e6 ? `${(a / 1e6).toFixed(1)}M` : `${Math.round(a / 1e3)}K`);
+  return sign + (a >= 1e8 ? `${(a / 1e8).toFixed(2)} 亿` : `${Math.round(a / 1e4).toLocaleString("zh-CN")} 万`); // i18n-ignore
+}
+
 /** "11月28日 周五" style dates. */
 export function dateText(d: Date, opts: Intl.DateTimeFormatOptions): string {
   return d.toLocaleDateString(numLocale(), opts);

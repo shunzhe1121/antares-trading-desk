@@ -177,6 +177,31 @@ export type ConnectionsState = {
 
 /* ---------------------------------------------------------------- review: habits (/api/leaks) */
 
+/** Intel (services.news_payload / heat_payload / flows_payload): facts and counts, no picks. */
+export type NewsItem = {
+  id: string;
+  at: string;
+  title: string;
+  body: string;
+  source: string;
+  stocks: { code: string; name: string; held: boolean }[];
+  boards: { code: string; name: string }[];
+};
+export type IntelNews = { items: NewsItem[]; held: string[] };
+export type HeatRow = { code: string; name: string; count: number; previous: number; daily: number[]; held?: boolean };
+export type IntelHeat = { days: number; items: number; stocks: HeatRow[]; boards: HeatRow[] };
+export type FlowBoard = { code: string; name: string; pct: number; inflow: number; inflow5: number | null; inflow10: number | null; held: boolean };
+export type IntelFlows = {
+  level: "l1" | "l2" | "concept";
+  curves: (FlowBoard & { minutes: [string, number][] })[];
+  today: { in: FlowBoard[]; out: FlowBoard[] };
+  days5: { in: FlowBoard[]; out: FlowBoard[] };
+  days10: { in: FlowBoard[]; out: FlowBoard[] };
+};
+export type GlobalQuote = { code: string; name: string; price: number; pct: number | null; at: string | null };
+/** A push rule as /api/rules lists it. */
+export type Rule = { id: number; kind: string; label: string; code: string; threshold: number; note: string; enabled: boolean; price: number | null; name: string | null };
+
 /** [ISO day, value] */
 export type Pt = [string, number];
 type Trend = { now: number | null; ma: number | null; above: boolean | null; series: Pt[]; ma_series: Pt[] };

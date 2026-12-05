@@ -6,14 +6,16 @@ closes come from Tencent first; live quotes come from Eastmoney first (one small
 """
 from __future__ import annotations
 
+import json
 import logging
 import math
+import re
 import time
-from datetime import date
+from datetime import date, datetime
 from typing import Callable
 
 import httpx
-from ..clock import now_cn, today_cn
+from ..clock import CN, now_cn, today_cn
 
 log = logging.getLogger(__name__)
 
@@ -308,7 +310,7 @@ BOARD_FS = {"l1": "m:90+s:2", "l2": "m:90+s:4", "concept": "m:90+t:3"}
 def em_boards(level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
     """Sector boards with today's change. l1 = 31 first-level industries, l2 = 128 second-level ones
     (the level a share's own industry tag uses), concept = concept boards (pass `top` for the ends)."""
-    fields = "f12,f14,f3,f62,f104,f105,f128,f136,f140"
+    fields = "f12,f14,f3,f62,f164,f174,f104,f105,f128,f136,f140"
     out: list[dict] = []
     page = 1
     while True:
@@ -323,7 +325,9 @@ def em_boards(level: str, top: int | None = None, ascending: bool = False) -> li
                 "code": str(x.get("f12")),
                 "name": x.get("f14") or "",
                 "pct": pct,
-                "inflow": _float(x.get("f62")),
+                "inflow": _float(x.get("f62")),  # main-force net inflow today, yuan
+                "inflow5": _float(x.get("f164")),  # ... over the last 5 trading days
+                "inflow10": _float(x.get("f174")),  # ... over the last 10
                 "up": _int(x.get("f104")),
                 "down": _int(x.get("f105")),
                 "leader": x.get("f128") if x.get("f128") not in (None, "-") else None,
@@ -336,6 +340,81 @@ def em_boards(level: str, top: int | None = None, ascending: bool = False) -> li
         if not rows or page * 100 >= total or page >= 6:
             return out
         page += 1
+
+
+def em_board_flow(code: str) -> list[tuple[str, float]]:
+    """A board's main-force net inflow through the latest session, per minute: [(HH:MM, cumulative yuan)]."""
+    r = _em("/api/qt/stock/fflow/kline/get", lmt=0, klt=1, secid=f"90.{code}", fields1="f1,f2,f3,f7", fields2="f51,f52")
+    out = []
+    for line in ((r.json().get("data") or {}).get("klines") or []):
+        t_s, _, v_s = str(line).partition(",")
+        if (v := _float(v_s.split(",")[0])) is not None:
+            out.append((t_s[-5:], v))
+    return out
+
+
+# Outside markets shown beside the A-share day (Eastmoney secids): US indices, Hong Kong, A50 futures,
+# crude, gold, offshore yuan, Japan, Korea.
+GLOBAL = [("100.SPX", "标普500"), ("100.NDX", "纳斯达克"), ("100.DJIA", "道琼斯"), ("100.HSI", "恒生指数"), ("104.CN00Y", "A50期指"),
+          ("102.CL00Y", "原油"), ("101.GC00Y", "黄金"), ("133.USDCNH", "离岸人民币"), ("100.N225", "日经225"), ("100.KS11", "韩国综指")]
+
+
+def em_global() -> list[dict]:
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f13,f2,f3,f124", secids=",".join(c for c, _ in GLOBAL))
+    rows = {f"{x.get('f13')}.{x.get('f12')}": x for x in ((r.json().get("data") or {}).get("diff") or [])}
+    out = []
+    for secid, name in GLOBAL:
+        x = rows.get(secid)
+        if x and (p := _num(x.get("f2"))) is not None:
+            at = _int(x.get("f124"))
+            out.append({"code": secid, "name": name, "price": p, "pct": _pct(x.get("f3")),
+                        "at": datetime.fromtimestamp(at, CN).strftime("%Y-%m-%d %H:%M") if at else None})
+    return out
+
+
+# ------------------------------------------------------------------ fast news (7x24)
+# Each item: {id, at (Beijing, "YYYY-MM-DD HH:MM:SS"), title, body, stocks: [A-share codes], boards: [BK codes]}.
+# The stocks and boards are the ones the site itself tagged, not guessed from the text.
+
+def em_news(pages: int = 1, size: int = 100) -> list[dict]:
+    out, end = [], ""
+    for _ in range(pages):
+        r = _get("https://np-listapi.eastmoney.com/comm/web/getFastNewsList", client="web", biz="web_724", fastColumn=102,
+                 sortEnd=end, pageSize=size, req_trace=str(int(time.time() * 1000)))
+        data = r.json().get("data") or {}
+        for x in data.get("fastNewsList") or []:
+            tags = [str(t) for t in x.get("stockList") or []]
+            out.append({
+                "id": f"em:{x.get('code')}",
+                "at": x.get("showTime") or "",
+                "title": x.get("title") or "",
+                "body": x.get("summary") or "",
+                "stocks": [t.split(".", 1)[1] for t in tags if t.split(".", 1)[0] in ("0", "1") and len(t.split(".", 1)[1]) == 6],
+                "boards": [t.split(".", 1)[1] for t in tags if t.startswith("90.")],
+                "source": "东方财富",
+            })
+        end = data.get("sortEnd") or ""
+        if not end:
+            break
+    return out
+
+
+def sina_news(pages: int = 1, size: int = 100) -> list[dict]:
+    """Fallback. Sina tags shares as market + symbol; only A shares are kept, boards are not tagged."""
+    out = []
+    for page in range(1, pages + 1):
+        r = _get("https://zhibo.sina.com.cn/api/zhibo/feed", page=page, page_size=size, zhibo_id=152)
+        for x in ((((r.json().get("result") or {}).get("data") or {}).get("feed") or {}).get("list") or []):
+            try:
+                ext = json.loads(x.get("ext") or "{}")
+            except ValueError:
+                ext = {}
+            text = re.sub(r"<[^>]+>", "", x.get("rich_text") or "")
+            m = re.match(r"【(.+?)】(.*)", text, re.S)
+            stocks = [str(t.get("symbol", ""))[-6:] for t in ext.get("stocks") or [] if t.get("market") in ("cn", "sh", "sz")]
+            out.append({"id": f"sina:{x.get('id')}", "at": x.get("create_time") or "", "title": m[1] if m else text[:40],
+                        "body": text, "stocks": [c for c in stocks if c.isdigit() and len(c) == 6], "boards": [], "source": "新浪"})
+    return out
 
 
 SINA_BOARDS = {"l2": ("https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php", {}),
@@ -521,4 +600,7 @@ def market_chains() -> dict[str, Chain]:
         "industries": Chain([Source("东方财富", em_industries)]),
         "env": Chain([Source("中证指数 / 东方财富", lambda key, start: ENV_SERIES[key](start))]),
         "turnover_history": Chain([Source("东方财富", em_turnover_history)]),
+        "board_flow": Chain([Source("东方财富", em_board_flow)]),
+        "global": Chain([Source("东方财富", em_global)]),
+        "news": Chain([Source("东方财富", em_news), Source("新浪", sina_news)]),
     }

@@ -96,11 +96,11 @@ def test_new_default_rules_reach_existing_users_once(app_env):
         s.flush()
         kinds = lambda: sorted(s.scalars(select(AlertRule.kind).where(AlertRule.user_id == user.id)))  # noqa: E731
         ensure_default_rules(s, user)
-        assert kinds() == ["DRAWDOWN_TIER", "MAINT_RATIO_MIN"]  # the new one arrives; the deleted one stays gone
+        assert kinds() == ["DRAWDOWN_TIER", "MAINT_RATIO_MIN", "NEWS_HOLDING"]  # the new ones arrive; the deleted one stays gone
         s.delete(s.scalar(select(AlertRule).where(AlertRule.kind == "DRAWDOWN_TIER")))
         s.flush()
         ensure_default_rules(s, user)
-        assert kinds() == ["MAINT_RATIO_MIN"]  # and once deleted, it is not offered again
+        assert kinds() == ["MAINT_RATIO_MIN", "NEWS_HOLDING"]  # and once deleted, it is not offered again
 
 
 def test_cooling_off_reminds_once_on_entering_and_can_be_switched_off(app_env):

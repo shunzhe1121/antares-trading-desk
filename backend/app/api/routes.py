@@ -226,6 +226,34 @@ def risk(s: Session = Depends(get_session)):
     return services.risk_payload(s, user, services.market_env_cached(s, user))
 
 
+@router.get("/intel/news")
+def intel_news(before: str | None = None, q: str = "", held: bool = False, s: Session = Depends(get_session)):
+    """Fast news, newest first; `before` pages back, `q` searches, `held` keeps items about the user's holdings."""
+    return plain(services.news_payload(s, services.get_user(s), before, q.strip(), held))
+
+
+@router.get("/intel/heat")
+def intel_heat(days: int = 1, s: Session = Depends(get_session)):
+    """Shares and boards by how many fast-news items mentioned them in the last 1 / 3 / 7 days."""
+    if days not in (1, 3, 7):
+        raise HTTPException(400, "days 只能是 1、3、7")
+    return plain(services.heat_payload(s, services.get_user(s), days))
+
+
+@router.get("/intel/flows")
+def intel_flows(level: str = "l2", s: Session = Depends(get_session)):
+    """Main-force net inflow by board: minute curves for the ends today, and 5 / 10-day totals."""
+    if level not in ("l1", "l2", "concept"):
+        raise HTTPException(400, "level 只能是 l1、l2、concept")
+    return plain(services.flows_payload(s, services.get_user(s), level))
+
+
+@router.get("/intel/global")
+def intel_global():
+    """Outside markets beside the A-share day."""
+    return {"items": services.get_provider().global_quotes()}
+
+
 @router.get("/market/env")
 def market_env(s: Session = Depends(get_session)):
     """The market environment card: rule 4's conditions and caps, and the readings beside them."""
@@ -274,6 +302,11 @@ def add_rule(body: RuleIn, s: Session = Depends(get_session)):
     if body.kind.startswith("PRICE") and not body.code:
         raise HTTPException(400, "价格提醒需要股票代码")
     data = body.model_dump()
+    if body.kind == "NEWS_KEYWORD":
+        data["note"] = body.note.strip()[:40]
+        if not data["note"]:
+            raise HTTPException(400, "关键词提醒需要一个关键词")
+        data["threshold"] = 0.0
     if data["threshold"] is None:
         default = next((th for kind, _, th, _ in DEFAULT_RULES if kind == body.kind), None)
         if default is None:

@@ -99,6 +99,19 @@ class MarketDay(Base):
     max_streak: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
+class NewsItem(Base):
+    """One fast-news item (shared market data). `stocks` / `boards` are the codes the site tagged, comma-joined."""
+
+    __tablename__ = "news_items"
+    id: Mapped[str] = mapped_column(String(48), primary_key=True)
+    at: Mapped[datetime] = mapped_column(DateTime, index=True)  # Beijing time, as the site shows it
+    title: Mapped[str] = mapped_column(String(256))
+    body: Mapped[str] = mapped_column(Text, default="")
+    stocks: Mapped[str] = mapped_column(String(256), default="")
+    boards: Mapped[str] = mapped_column(String(256), default="")
+    source: Mapped[str] = mapped_column(String(16), default="")
+
+
 class EnvDay(Base):
     """One day of a market-environment series (shared market data): see market/sources.ENV_SERIES for keys."""
 

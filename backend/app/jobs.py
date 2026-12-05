@@ -7,14 +7,16 @@ import threading
 from datetime import time, timedelta
 
 from apscheduler.schedulers.background import BackgroundScheduler
+from sqlalchemy import select
 
 from . import services
 from . import connections
 from .alerts.notifier import push
-from .alerts.rules import evaluate
+from .alerts.rules import evaluate, news_alerts
 from .config import get_settings
 from .db import session_scope
 from .importers import parse_bridge_snapshot, parse_broker_export
+from .models import NewsItem
 from .market.provider import get_provider
 from .clock import CN, now_cn, review_time
 
@@ -133,6 +135,29 @@ def refresh_market(force: bool = False) -> dict | None:
         _market_lock.release()
 
 
+NEWS_EVERY_MINUTES = 2
+_news_lock = threading.Lock()
+
+
+def refresh_news(send: bool = True) -> list[dict]:
+    """Fast news, around the clock: save new items and push the ones that hit a user's news rules."""
+    if not _news_lock.acquire(blocking=False):
+        return []
+    try:
+        with session_scope() as s:
+            first = s.scalar(select(NewsItem.id).limit(1)) is None
+            new = services.refresh_news(s)
+            if new and not first:  # the first load is a week of backfill, not news
+                user = services.get_user(s)
+                news_alerts(s, user, new, services.held_names(s, user), now_cn().date(), send=send)
+            return new
+    except Exception:
+        log.exception("news refresh failed")
+        return []
+    finally:
+        _news_lock.release()
+
+
 def refresh_market_soon() -> None:
     threading.Thread(target=refresh_market, kwargs={"force": True}, name="market-refresh", daemon=True).start()
 
@@ -214,6 +239,7 @@ def start_scheduler() -> BackgroundScheduler:
     sched.add_job(check_alerts, "interval", seconds=st.quote_interval_seconds, id="alerts")
     sched.add_job(refresh_prices, "interval", minutes=30, id="prices")
     sched.add_job(refresh_market, "cron", day_of_week="mon-fri", hour="9-15", minute="*/3", id="market")
+    sched.add_job(refresh_news, "interval", minutes=NEWS_EVERY_MINUTES, id="news", next_run_time=now_cn())
     # 40 minutes after the A-share close (app/clock.py); Hong Kong, US and crypto get their own job when those assets arrive
     sched.add_job(after_close, "cron", id="after_close", **review_time("cn").cron())
     sched.add_job(weekly_report, "cron", day_of_week="fri", hour=16, minute=0, id="weekly")

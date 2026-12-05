@@ -59,6 +59,15 @@ class MarketProvider(Protocol):
     def turnover_history(self, start: date, end: date) -> dict[date, float]:
         """Past days' 两市成交额 (yuan), the same measure as indices()["turnover"]."""
 
+    def board_flow(self, code: str) -> list[tuple[str, float]]:
+        """A board's cumulative main-force net inflow through the latest session, per minute."""
+
+    def global_quotes(self) -> list[dict]:
+        """Outside markets: [{code, name, price, pct, at}] (sources.GLOBAL)."""
+
+    def news(self, pages: int = 1) -> list[dict]:
+        """Latest fast-news items, newest first (sources.em_news for the shape)."""
+
     def env_series(self, key: str, start: date) -> dict[date, float]:
         """A daily market-environment series from `start`, keyed as sources.ENV_SERIES (index closes and P/E,
         whole-market turnover, 10-year yields in percent, the market's margin balance and float value)."""
@@ -105,8 +114,18 @@ class OfflineProvider:
     def turnover_history(self, start, end):
         return {}
 
+    def board_flow(self, code):
+        return []
 
-MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额"}
+    def global_quotes(self):
+        return []
+
+    def news(self, pages=1):
+        return []
+
+
+MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额", "board_flow": "板块资金",
+                 "global": "外盘", "news": "快讯"}
 
 
 class AkshareProvider:
@@ -164,6 +183,15 @@ class AkshareProvider:
 
     def turnover_history(self, start: date, end: date) -> dict[date, float]:
         return self.market["turnover_history"](start, end) or {}
+
+    def board_flow(self, code: str) -> list[tuple[str, float]]:
+        return self.market["board_flow"](code) or []
+
+    def global_quotes(self) -> list[dict]:
+        return self.market["global"]() or []
+
+    def news(self, pages: int = 1) -> list[dict]:
+        return self.market["news"](pages) or []
 
     def trading_days(self, start: date, end: date) -> list[date]:
         days = self.calendar(start, end)
@@ -360,6 +388,17 @@ class GuardedProvider:
     def boards(self, level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
         # every 3 minutes, like jobs.refresh_market: asking more often is what gets an address cut off
         return self._swr(f"boards:{level}:{top}:{ascending}", 180, lambda: self.inner.boards(level, top, ascending), [])
+
+    def board_flow(self, code: str) -> list[tuple[str, float]]:
+        # asked only while the intel page is open, for a handful of boards; same 3-minute pace as boards
+        return self._swr(f"board_flow:{code}", 180, lambda: self.inner.board_flow(code), [])
+
+    def global_quotes(self) -> list[dict]:
+        return self._swr("global", 60, self.inner.global_quotes, [])
+
+    def news(self, pages: int = 1) -> list[dict]:
+        """Background job only (services.refresh_news); pages read what it saved."""
+        return self._call("news", lambda: self.inner.news(pages), [], timeout=self.history_timeout, slow=True)
 
     def board_history(self, code: str, days: int) -> list[tuple[date, float]]:
         return self._call("board_history", lambda: self.inner.board_history(code, days), [], timeout=15, slow=True)

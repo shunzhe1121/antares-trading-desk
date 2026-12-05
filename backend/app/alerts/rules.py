@@ -20,7 +20,10 @@ RULE_LABELS = {
     "MAINT_RATIO_MIN": "维持担保比例过低",
     "DAILY_DRAWDOWN_MAX": "今日亏损到上限",
     "DRAWDOWN_TIER": "回撤进入冷静期",
+    "NEWS_KEYWORD": "快讯提到关键词",
+    "NEWS_HOLDING": "快讯提到持仓",
 }
+NEWS_KINDS = ("NEWS_KEYWORD", "NEWS_HOLDING")  # fire per news item (news_alerts), not once a day (evaluate)
 
 DEFAULT_RULES = [
     ("POSITION_SHARE_MAX", "", 0.40, "单只股票不超过净资产 40%"),
@@ -28,6 +31,7 @@ DEFAULT_RULES = [
     ("MAINT_RATIO_MIN", "", 1.50, "维持担保比例不低于 150%"),
     ("DAILY_DRAWDOWN_MAX", "", 0.02, "当日亏损不超过净资产 2%"),
     ("DRAWDOWN_TIER", "", 0.10, "净资产距高点回撤 10% 进入冷静期"),
+    ("NEWS_HOLDING", "", 0.0, "快讯里提到你持有的股票"),
 ]
 FIRST_KINDS = {"POSITION_SHARE_MAX", "LEVERAGE_MAX", "MAINT_RATIO_MIN", "DAILY_DRAWDOWN_MAX"}  # defaults before offers were tracked
 
@@ -70,7 +74,7 @@ def evaluate(s: Session, user: User, positions: dict, today_pnl: float, quotes: 
     msgs = []
     conn = load_connections(s, user)
     for rule in s.scalars(select(AlertRule).where(AlertRule.user_id == user.id, AlertRule.enabled.is_(True))):
-        if rule.id in fired_today:
+        if rule.id in fired_today or rule.kind in NEWS_KINDS:
             continue
         msg = None
         if rule.kind in ("PRICE_BELOW", "PRICE_ABOVE"):
@@ -124,3 +128,29 @@ def _estimated(m: dict) -> str:
     if m.get("rolled_days"):
         return f"（估算：{m['as_of']} 校准后推了 {m['rolled_days']} 个交易日，以券商为准）"
     return f"（{m['as_of']} 校准）"
+
+
+def news_alerts(s: Session, user: User, items: list[dict], held: dict[str, str], today: date, send: bool = True) -> list[str]:
+    """Remind about new fast-news items that hit the user's own rules: a keyword they set (NEWS_KEYWORD, the
+    word in `note`) or a share they hold (NEWS_HOLDING, tagged by the site). One message per rule per batch."""
+    from ..engine.intel import matches
+
+    msgs = []
+    conn = load_connections(s, user)
+    for rule in s.scalars(select(AlertRule).where(AlertRule.user_id == user.id, AlertRule.enabled.is_(True), AlertRule.kind.in_(NEWS_KINDS))):
+        if rule.kind == "NEWS_KEYWORD":
+            hit = [it for it in items if matches(it, rule.note)]
+            head = f"快讯提到「{rule.note}」"
+        else:
+            hit = [it for it in items if set(it["stocks"]) & set(held)]
+            head = "快讯提到你持有的 " + "、".join(sorted({held[c] for it in hit for c in it["stocks"] if c in held}))
+        if not hit:
+            continue
+        lines = [f"{it['at']:%H:%M} {it['title']}" for it in hit[-5:]]
+        msg = head + "：\n" + "\n".join(lines) + (f"\n…另有 {len(hit) - 5} 条" if len(hit) > 5 else "")
+        title = f"[Antares] {RULE_LABELS[rule.kind]}"
+        pushed = push(conn, title, msg) if send else False
+        s.add(AlertEvent(user_id=user.id, rule_id=rule.id, fired_on=today, message=f"{title} {msg}", pushed=pushed))
+        msgs.append(msg)
+    s.flush()
+    return msgs
