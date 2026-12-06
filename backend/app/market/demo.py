@@ -260,6 +260,10 @@ class DemoProvider:
         r = _rng("org", code)
         return [(d, r.gauss(0, 5e7)) for d in self.m.days[-30:] if r.random() < 0.08][::-1]
 
+    def board_names(self, codes):
+        names = {b["code"]: b["name"] for lv in ("l1", "l2", "concept") for b in self.boards(lv)}
+        return {c: names[c] for c in codes if c in names}
+
     def global_quotes(self):
         r = _rng("global", self.m.days[-1])
         base = [("100.SPX", "标普500", 6100), ("100.NDX", "纳斯达克", 21500), ("100.DJIA", "道琼斯", 44000), ("100.HSI", "恒生指数", 21000),

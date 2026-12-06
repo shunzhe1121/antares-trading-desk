@@ -3,8 +3,11 @@
 import { useMemo } from "react";
 import { BreadthBar, useMood } from "@/components/market/MarketBand";
 import { useBoards } from "@/components/market/HeldSectors";
-import { ConceptEnds, HeatField, Ladder, MoodTrend, Rotation } from "@/components/market/Panels";
+import { Ladder, MoodTrend } from "@/components/market/Panels";
+import Billboard from "@/components/market/Billboard";
+import Boards from "@/components/market/Boards";
 import EnvCard from "@/components/market/EnvCard";
+import GlobalStrip from "@/components/market/GlobalStrip";
 import Spectrum from "@/components/market/Spectrum";
 import { Empty, ErrorNote, Page, PageHead, Plate, Readout } from "@/components/ui";
 import { useApi, type MarketHistory } from "@/lib/api";
@@ -47,6 +50,10 @@ export default function MarketPage() {
             </div>
           )}
 
+          <Plate label={t("外盘")} help={t("美股、港股、A50 期指、原油、黄金、离岸人民币、日韩股市。休市时显示最后一个价格和它的时间（北京时间）。")}>
+            <GlobalStrip />
+          </Plate>
+
           <Plate label={t("环境")} help={t("按你自己的环境规则读大盘：任一条件命中，计划卡改用设置页里「环境偏弱时」的上限。只用来提醒，不是买卖建议。每张图右上角的 ⓘ 是它的作用和读法。")}>
             <EnvCard />
           </Plate>
@@ -75,26 +82,15 @@ export default function MarketPage() {
           </Plate>
 
           {boards && (
-            <Plate label={t("板块热度")} aside={savedNote(boards.saved_at)}>
-              {boards.l2.length > 0 ? <HeatField boards={boards} /> : <Empty>{t("板块数据暂时取不到")}</Empty>}
+            <Plate label={t("板块")} aside={savedNote(boards.saved_at)}
+              help={t("三种看法：今日涨跌（方块颜色是涨跌幅，鼠标移上去看主力净流入和领涨股）；资金流向（主力净流入，东方财富口径：大单加超大单的买入减卖出；曲线是今天流入、流出最多的各 6 个板块，下面是今天、近 5 天、近 10 天的排名）；近期轮动（一级行业每天的涨跌）。你持有的股票所在的板块会标出来（二级行业才能对上）。")}>
+              <Boards boards={boards} history={history} />
             </Plate>
           )}
 
-          {history && (
-            <Plate label={t("板块轮动")} help={t("一级行业每天的涨跌（%），按近 5 日累计排序。")}>
-              <Rotation rotation={history.rotation} />
-            </Plate>
-          )}
-
-          {boards && (
-            <Plate label={t("概念板块")} aside={savedNote(boards.saved_at)}>
-              {boards.concepts_up.length > 0 || boards.concepts_down.length > 0 ? (
-                <ConceptEnds up={boards.concepts_up} down={boards.concepts_down} />
-              ) : (
-                <Empty>{t("板块数据暂时取不到")}</Empty>
-              )}
-            </Plate>
-          )}
+          <Plate label={t("龙虎榜")} help={t("交易所每天收盘后公布的龙虎榜（傍晚出齐）。榜上净买是上榜席位买入减卖出，机构净买是其中机构专用席位的部分。只是公开的成交记录，不代表后面会怎么走。")}>
+            <Billboard />
+          </Plate>
         </div>
       )}
     </Page>

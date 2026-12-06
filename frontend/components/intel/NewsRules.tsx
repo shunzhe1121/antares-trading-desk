@@ -12,9 +12,9 @@ export const BATCH_KINDS = ["NEWS_KEYWORD", "NEWS_HOLDING", "MOVE_HOLDING"];
 const SUGGESTED = ["马斯克", "黄仁勋", "特朗普", "鲍威尔"]; // i18n-ignore: matched against Chinese news, not shown translated
 
 /**
- * The user's per-item reminders in one place: news mentioning a holding, intraday moves of a holding, and
- * keywords (people or topics) with how often each came up. Shown on the alerts page and the intel page; both
- * are the same rules (/api/rules). `onPick` searches the news for a keyword.
+ * Keywords (people or topics) with how often each came up, and the per-item reminders. On the alerts page
+ * (`onPick` absent) it is the full set of switches; on the intel page it is just what you follow: click a
+ * word to search the news for it, and the push settings stay with the other reminders.
  */
 export default function NewsRules({ compact = false, onPick }: { compact?: boolean; onPick?: (word: string) => void }) {
   const rules = useApi<{ rules: Rule[] }>("/api/rules");
@@ -50,20 +50,15 @@ export default function NewsRules({ compact = false, onPick }: { compact?: boole
   const words = counts.data ?? [];
   return (
     <div className={compact ? "space-y-3" : "space-y-5"}>
-      {toggle("NEWS_HOLDING", t("快讯提到我持有的股票"))}
-      {toggle("MOVE_HOLDING", t("我持有的股票盘口异动"))}
+      {!onPick && toggle("NEWS_HOLDING", t("快讯提到我持有的股票"))}
+      {!onPick && toggle("MOVE_HOLDING", t("我持有的股票盘口异动"))}
       <div className="flex flex-wrap items-center gap-2 pt-1">
         {words.map((r) => (
-          <span key={r.id} className={`flex items-center gap-1 rounded-full border border-line-2 py-1 pl-3 pr-1.5 text-[13px] ${r.enabled ? "" : "opacity-40"}`}>
+          <span key={r.id} className={`flex items-center gap-1 rounded-full border border-line-2 py-1 pl-3 pr-1.5 text-[13px] ${r.enabled || onPick ? "" : "opacity-40"}`}>
             <button onClick={() => (onPick ? onPick(r.word) : patch(r, !r.enabled))} title={onPick ? t("在快讯里搜") : r.enabled ? t("暂停") : t("恢复")}>
               {r.word}
             </button>
             <span className="tabular-nums text-ink-3" title={t("24 小时 / 7 天里提到的条数")}>{r.day}/{r.week}</span>
-            {onPick && (
-              <button onClick={() => patch(r, !r.enabled)} className="px-1 text-[11px] text-ink-3 hover:text-ink" title={r.enabled ? t("暂停推送") : t("恢复推送")}>
-                {r.enabled ? t("推送") : t("不推")}
-              </button>
-            )}
             <button
               aria-label={t("删除 {w}", { w: r.word })}
               className="grid size-5 place-items-center rounded-full text-ink-3 hover:bg-ink/10 hover:text-ink"

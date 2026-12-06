@@ -65,6 +65,9 @@ class MarketProvider(Protocol):
     def global_quotes(self) -> list[dict]:
         """Outside markets: [{code, name, price, pct, at}] (sources.GLOBAL)."""
 
+    def board_names(self, codes: list[str]) -> dict[str, str]:
+        """Names for board codes of any kind (news tags boards the board lists do not carry)."""
+
     def news(self, pages: int = 1) -> list[dict]:
         """Latest fast-news items, newest first (sources.em_news for the shape)."""
 
@@ -132,6 +135,9 @@ class OfflineProvider:
     def global_quotes(self):
         return []
 
+    def board_names(self, codes):
+        return {}
+
     def news(self, pages=1):
         return []
 
@@ -149,7 +155,7 @@ class OfflineProvider:
 
 
 MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额", "board_flow": "板块资金",
-                 "global": "外盘", "news": "快讯", "billboard": "龙虎榜", "moves": "盘口异动", "stock_margin": "个股两融",
+                 "global": "外盘", "news": "快讯", "board_names": "板块名称", "billboard": "龙虎榜", "moves": "盘口异动", "stock_margin": "个股两融",
                  "org_trades": "机构席位"}
 
 
@@ -214,6 +220,9 @@ class AkshareProvider:
 
     def global_quotes(self) -> list[dict]:
         return self.market["global"]() or []
+
+    def board_names(self, codes: list[str]) -> dict[str, str]:
+        return self.market["board_names"](codes) or {}
 
     def news(self, pages: int = 1) -> list[dict]:
         return self.market["news"](pages) or []
@@ -432,6 +441,10 @@ class GuardedProvider:
 
     def global_quotes(self) -> list[dict]:
         return self._swr("global", 60, self.inner.global_quotes, [])
+
+    def board_names(self, codes: list[str]) -> dict[str, str]:
+        """Background job only (services.refresh_news learns names once per code)."""
+        return self._call("board_names", lambda: self.inner.board_names(codes), {}, timeout=10, slow=True)
 
     def news(self, pages: int = 1) -> list[dict]:
         """Background job only (services.refresh_news); pages read what it saved."""

@@ -87,7 +87,8 @@ def test_news_refresh_reminds_on_keywords_and_holdings(app_env):
     with db.session_scope() as s:
         held = services.held_names(s, services.get_user(s))
     code = sorted(held)[0]
-    fresh = [{"id": "x1", "at": f"{stamp:%Y-%m-%d %H:%M:%S}", "title": "贵州茅台提价", "body": "", "stocks": [], "boards": [], "source": "t"},
+    demo.board_names = lambda codes: {c: "某地域板块" for c in codes}
+    fresh = [{"id": "x1", "at": f"{stamp:%Y-%m-%d %H:%M:%S}", "title": "贵州茅台提价", "body": "", "stocks": [], "boards": ["BK9999"], "source": "t"},
              {"id": "x2", "at": f"{stamp:%Y-%m-%d %H:%M:%S}", "title": "某公司公告", "body": "", "stocks": [code], "boards": [], "source": "t"}]
     demo.news = lambda pages=1: fresh
     assert [n["id"] for n in jobs.refresh_news(send=False)] == ["x1", "x2"]
@@ -96,6 +97,9 @@ def test_news_refresh_reminds_on_keywords_and_holdings(app_env):
         msgs = [e.message for e in s.scalars(select(AlertEvent))]
     assert any("快讯提到「茅台」" in m and "贵州茅台提价" in m for m in msgs)
     assert any("快讯提到你持有的" in m and held[code] in m for m in msgs)
+    with db.session_scope() as s:
+        items = services.news_payload(s, services.get_user(s), query="贵州茅台提价")["items"]
+        assert items[0]["boards"] == [{"code": "BK9999", "name": "某地域板块"}]  # a board kind the lists don't carry still gets its name
 
 
 def test_intel_api(app_env):

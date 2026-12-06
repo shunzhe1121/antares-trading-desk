@@ -353,6 +353,17 @@ def em_board_flow(code: str) -> list[tuple[str, float]]:
     return out
 
 
+def em_board_names(codes: list[str]) -> dict[str, str]:
+    """Names of Eastmoney board codes (BKxxxx) of any kind: industry, concept, region, style."""
+    out = {}
+    for i in range(0, len(codes), 100):
+        r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14", secids=",".join(f"90.{c}" for c in codes[i:i + 100]))
+        for x in ((r.json().get("data") or {}).get("diff") or []):
+            if x.get("f12") and x.get("f14"):
+                out[str(x["f12"])] = str(x["f14"])
+    return out
+
+
 # Outside markets shown beside the A-share day (Eastmoney secids): US indices, Hong Kong, A50 futures,
 # crude, gold, offshore yuan, Japan, Korea.
 GLOBAL = [("100.SPX", "标普500"), ("100.NDX", "纳斯达克"), ("100.DJIA", "道琼斯"), ("100.HSI", "恒生指数"), ("104.CN00Y", "A50期指"),
@@ -665,6 +676,7 @@ def market_chains() -> dict[str, Chain]:
         "turnover_history": Chain([Source("东方财富", em_turnover_history)]),
         "board_flow": Chain([Source("东方财富", em_board_flow)]),
         "global": Chain([Source("东方财富", em_global)]),
+        "board_names": Chain([Source("东方财富", em_board_names)]),
         "news": Chain([Source("东方财富", em_news), Source("新浪", sina_news)]),
         "billboard": Chain([Source("东方财富", em_billboard)]),
         "moves": Chain([Source("东方财富", em_stock_changes)]),

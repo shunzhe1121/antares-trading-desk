@@ -6,7 +6,7 @@ import clsx from "clsx";
 import { useMemo, useState } from "react";
 import { Segmented } from "@/components/ui";
 import type { Board, MarketBoards, MarketHistory, MarketMood, MoodDay } from "@/lib/api";
-import { pct, plainPct, yi } from "@/lib/format";
+import { flow, pct, plainPct, yi } from "@/lib/format";
 import { t } from "@/lib/i18n";
 
 const tint = (v: number | null | undefined) => (!v ? undefined : v > 0 ? "var(--up)" : "var(--down)");
@@ -102,8 +102,9 @@ export function Ladder({ limits, held }: { limits: NonNullable<MarketMood["limit
 
 /* ---------------------------------------------------------------- sector heat field */
 
-export function HeatField({ boards }: { boards: MarketBoards }) {
-  const [level, setLevel] = useState<"l2" | "l1">("l2");
+/** Every industry board as a tile washed by today's change; boards holding your shares are outlined. The level
+ *  (first / second) is chosen by the board section around it (Boards). */
+export function HeatField({ boards, level }: { boards: MarketBoards; level: "l1" | "l2" }) {
   const heldBoards = useMemo(() => {
     const m = new Map<string, string[]>();
     for (const h of boards.holdings) if (h.industry) m.set(h.industry, [...(m.get(h.industry) ?? []), h.name]);
@@ -115,28 +116,14 @@ export function HeatField({ boards }: { boards: MarketBoards }) {
   const full = Math.max(0.02, ...list.map((b) => Math.abs(b.pct))) * 0.8;
   return (
     <div>
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        {only ? (
-          <span className="text-[12px] text-ink-3">{t("{source}行业 {n}", { source: boards.source ? t(boards.source) : "", n: boards.l2.length })}</span>
-        ) : (
-          <Segmented
-            value={level}
-            onChange={setLevel}
-            options={[
-              { value: "l2", label: t("二级行业 {n}", { n: boards.l2.length }) },
-              { value: "l1", label: t("一级行业 {n}", { n: boards.l1.length }) },
-            ]}
-          />
-        )}
-
-      </div>
+      {only && <p className="mb-4 text-[12px] text-ink-3">{t("{source}行业 {n}", { source: boards.source ? t(boards.source) : "", n: boards.l2.length })}</p>}
       <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-[3px]">
         {list.map((b) => {
           const mine = shown === "l2" ? heldBoards.get(b.name) : undefined;
           return (
             <div
               key={b.code}
-              title={`${b.name} ${pct(b.pct, 2)}${b.leader ? t("，领涨 {name} {v}", { name: b.leader, v: pct(b.leader_pct, 1) }) : ""}${mine ? `\n${t("你的持仓：{names}", { names: mine.join(t("、")) })}` : ""}`}
+              title={`${b.name} ${pct(b.pct, 2)}${b.inflow != null ? ` · ${t("主力净流入")} ${flow(b.inflow)}` : ""}${b.leader ? t("，领涨 {name} {v}", { name: b.leader, v: pct(b.leader_pct, 1) }) : ""}${mine ? `\n${t("你的持仓：{names}", { names: mine.join(t("、")) })}` : ""}`}
               className={clsx("relative min-h-[54px] rounded-[4px] px-2 py-1.5", mine && "outline outline-[1.5px] outline-offset-[-1.5px] outline-ink shadow-[0_0_16px_rgba(242,242,238,.35)]")}
               style={{ background: wash(b.pct, full) }}
             >

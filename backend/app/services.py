@@ -961,24 +961,36 @@ def refresh_news(s: Session) -> list[dict]:
                        boards=",".join(g["boards"])[:256], source=g["source"]))
         new.append({**g, "at": at})
     s.execute(delete(NewsItem).where(NewsItem.at < now_cn().replace(tzinfo=None) - timedelta(days=NEWS_KEEP_DAYS)))
-    _learn_names(s, {c for g in new for c in g["stocks"]})
+    # boards tagged before names were learnt for every kind come along too (once; then they are known)
+    week = [n.boards for n in s.scalars(select(NewsItem).where(NewsItem.at >= now_cn().replace(tzinfo=None) - timedelta(days=7)))]
+    boards = {c for g in new for c in g["boards"]} | {c for b in week for c in b.split(",") if c}
+    _learn_names(s, {c for g in new for c in g["stocks"]}, boards)
     s.flush()
     return sorted(new, key=lambda g: g["at"])
 
 
-def _learn_names(s: Session, codes: set[str]) -> None:
-    """Names for share codes the news tagged, kept in security_names (asked once per code)."""
-    known = set(s.scalars(select(SecurityName.code).where(SecurityName.code.in_(codes)))) if codes else set()
+def _learn_names(s: Session, codes: set[str], boards: set[str] = frozenset()) -> None:
+    """Names for the share and board codes the news tagged, kept in security_names (asked once per code).
+    Boards cover every kind the site tags (region, style, …), not only the lists the market page shows."""
+    want = codes | set(boards)
+    known = set(s.scalars(select(SecurityName.code).where(SecurityName.code.in_(want)))) if want else set()
+    p = get_provider()
     missing = sorted(codes - known)
-    if not missing:
-        return
-    for code, q in get_provider().quotes(missing).items():
-        if q.get("name"):
-            s.add(SecurityName(code=code, name=q["name"]))
+    if missing:
+        for code, q in p.quotes(missing).items():
+            if q.get("name"):
+                s.add(SecurityName(code=code, name=q["name"]))
+    missing_boards = sorted(set(boards) - known)
+    if missing_boards:
+        for code, name in p.board_names(missing_boards).items():
+            s.add(SecurityName(code=code, name=name))
 
 
-def _board_names(p) -> dict[str, str]:
-    return {b["code"]: b["name"] for lv in ("l1", "l2", "concept") for b in p.boards(lv)}
+def _board_names(s: Session, p) -> dict[str, str]:
+    """Board code → name: the live board lists, then the names learnt from news tags."""
+    names = {n.code: n.name for n in s.scalars(select(SecurityName).where(SecurityName.code.like("BK%")))}
+    names.update({b["code"]: b["name"] for lv in ("l1", "l2", "concept") for b in p.boards(lv)})
+    return names
 
 
 def held_names(s: Session, user: User) -> dict[str, str]:
@@ -1003,7 +1015,7 @@ def news_payload(s: Session, user: User, before: str | None = None, query: str =
             return {"items": [], "held": held}
         q = q.where(or_(*[NewsItem.stocks.contains(c) for c in held]))
     names = {n.code: n.name for n in s.scalars(select(SecurityName))}
-    boards = _board_names(get_provider())
+    boards = _board_names(s, get_provider())
     items = []
     for n in s.scalars(q.limit(limit)):
         d = _news_dict(n)
@@ -1023,7 +1035,7 @@ def heat_payload(s: Session, user: User, days: int = 1) -> dict:
     items = [_news_dict(n) for n in s.scalars(select(NewsItem).where(NewsItem.at >= now - timedelta(days=span)))]
     held = held_names(s, user)
     names = {n.code: n.name for n in s.scalars(select(SecurityName))}
-    boards = _board_names(get_provider())
+    boards = _board_names(s, get_provider())
     stocks = [{**h, "name": names.get(h["code"], h["code"]), "held": h["code"] in held} for h in mention_heat(items, now, "stocks", days)]
     bks = [{**h, "name": boards.get(h["code"], h["code"])} for h in mention_heat(items, now, "boards", days)]
     return {"days": days, "items": len([i for i in items if i["at"] >= now - timedelta(days=days)]), "stocks": stocks, "boards": bks}
