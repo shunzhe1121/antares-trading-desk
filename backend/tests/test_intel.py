@@ -3,6 +3,7 @@
 import json
 from datetime import date, datetime, timedelta
 
+import pytest
 from app.engine.intel import matches, mention_heat
 
 from .test_engine import _Resp
@@ -53,17 +54,34 @@ def test_board_flow_and_outside_markets_shapes(monkeypatch):
 
     monkeypatch.setattr(sources.httpx, "get", fake)
     assert sources.em_board_flow("BK1453") == [("09:31", 40481620.0), ("15:00", 1146541987.0)]
+    monkeypatch.setattr(sources.httpx, "get", lambda url, params=None, **kw: _Resp({"data": {"diff": [
+        {"f12": "CN00Y", "f13": 104, "f2": 13400.0, "f3": -0.5, "f124": 1772800000}]}}))
     g = sources.em_global()
-    assert g[0]["name"] == "标普500" and g[0]["pct"] == -0.0147 and g[0]["at"].startswith("2026-03-")
+    assert g[0]["code"] == "A50" and g[0]["pct"] == -0.005 and g[0]["at"].startswith("2026-03-")
+
+
+def test_outside_markets_from_tencent_in_all_three_layouts(monkeypatch):
+    from app.market import sources
+
+    us = ["200", "标普500", ".INX", "7297.07", "7405.98"] + ["0"] * 25 + ["2026-12-04 16:45:25", "-108.91", "-1.47", "7372.14"]
+    hk = ["100", "恒生指数", "HSI", "22272.520", "22536.620"] + ["0"] * 25 + ["2026/12/04 18:31:13", "-264.100", "-1.17", "22590.360"]
+    text = (f'v_usINX="{"~".join(us)}"; v_hkHSI="{"~".join(hk)}"; '
+            'v_hf_CL="82.96,-1.66,83.06,83.07,84.58,81.65,05:59:58,84.36,84.39,0,7,1,2026-12-05,纽约原油"; '
+            'v_gzN225="N225~日经225指数~2026-12-04 14:30:01~59944.51~-1665.39~-2.70~AP~"; v_pv_none_match="1";')
+    monkeypatch.setattr(sources.httpx, "get", lambda url, params=None, **kw: _Resp(text=text))
+    got = {q["code"]: q for q in sources.tencent_global()}
+    assert list(got) == ["SPX", "HSI", "CL", "N225"]  # in the GLOBAL order, missing ones left out
+    assert got["SPX"]["pct"] == pytest.approx(-0.0147) and got["SPX"]["at"] == "2026-12-05 05:45"  # New York time shown as Beijing
+    assert got["HSI"]["at"] == "2026-12-04 18:31" and got["N225"]["pct"] == pytest.approx(-0.027)
+    assert got["CL"]["price"] == 82.96 and got["CL"]["pct"] == pytest.approx(82.96 / 84.36 - 1) and got["CL"]["at"] == "2026-12-05 05:59"
 
 
 def test_news_refresh_reminds_on_keywords_and_holdings(app_env):
-    from fastapi.testclient import TestClient
-    from sqlalchemy import select
-
     from app import config, db, jobs, services
     from app.market.demo import DemoProvider
     from app.models import AlertEvent, AlertRule, NewsItem
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
 
     demo = DemoProvider()
     app_env.set_provider(demo)
@@ -103,10 +121,9 @@ def test_news_refresh_reminds_on_keywords_and_holdings(app_env):
 
 
 def test_intel_api(app_env):
-    from fastapi.testclient import TestClient
-
     from app import config, jobs
     from app.market.demo import DemoProvider
+    from fastapi.testclient import TestClient
 
     app_env.set_provider(DemoProvider())
     config.get_settings.cache_clear()
@@ -161,12 +178,11 @@ def test_billboard_moves_and_share_margin_shapes(monkeypatch):
 
 
 def test_moves_push_only_for_holdings_and_sharp_kinds(app_env):
-    from fastapi.testclient import TestClient
-    from sqlalchemy import select
-
     from app import config, db, jobs, services
     from app.market.demo import DemoProvider
     from app.models import AlertEvent, AlertRule
+    from fastapi.testclient import TestClient
+    from sqlalchemy import select
 
     demo = DemoProvider()
     app_env.set_provider(demo)
@@ -202,10 +218,9 @@ def test_moves_push_only_for_holdings_and_sharp_kinds(app_env):
 
 
 def test_crowding_check_and_billboard_api(app_env):
-    from fastapi.testclient import TestClient
-
     from app import config
     from app.market.demo import DemoProvider
+    from fastapi.testclient import TestClient
 
     demo = DemoProvider()
     app_env.set_provider(demo)
@@ -229,3 +244,33 @@ def test_crowding_check_and_billboard_api(app_env):
         c.post("/api/rules", json={"kind": "NEWS_KEYWORD", "note": "板块"})
         kw = c.get("/api/intel/keywords").json()
         assert kw[0]["word"] == "板块" and kw[0]["week"] >= kw[0]["day"] >= 0
+
+
+def test_board_flow_totals_come_from_saved_days_when_the_site_has_none(app_env):
+    from app import db, services
+    from app.market.demo import DemoProvider
+    from app.models import BoardFlowDay
+    from sqlalchemy import select
+
+    demo = DemoProvider()
+    app_env.set_provider(demo)
+    with db.session_scope() as s:
+        day = services.market_day(s)
+        past = services.trading_days(s, day - timedelta(days=25), day)[-10:-1]
+        for i, d in enumerate(past):
+            s.add(BoardFlowDay(day=d, code="new_blhy", level="l2", inflow=100.0 + i))
+        s.flush()
+        rows = [{"code": "new_blhy", "inflow": 50.0, "inflow5": None, "inflow10": None},
+                {"code": "new_dlhy", "inflow": 7.0, "inflow5": None, "inflow10": None}]  # never saved before today
+        assert services._fill_flow_totals(s, "l2", day, rows) == 10
+        assert rows[0]["inflow5"] == 50 + sum(100.0 + i for i in range(5, 9))  # today live plus the 4 saved days before
+        assert rows[0]["inflow10"] == 50 + sum(100.0 + i for i in range(9))
+        assert rows[1]["inflow5"] is None and rows[1]["inflow10"] is None  # a total needs every one of its days
+        site = [{"code": "BK1", "inflow": 1.0, "inflow5": 9.0, "inflow10": None}]
+        services._fill_flow_totals(s, "l2", day, site)
+        assert site[0]["inflow5"] == 9.0  # the site's own total stands
+
+        # saved once per level after the close, never during the session
+        n = services.save_board_flows(s, past[-1])
+        assert n > 0 and services.save_board_flows(s, past[-1]) == 0
+        assert {r.level for r in s.scalars(select(BoardFlowDay).where(BoardFlowDay.day == past[-1]))} >= {"l1", "concept"}

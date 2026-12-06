@@ -3,14 +3,17 @@ import pytest
 
 
 def test_sina_boards_parse_into_the_board_shape():
-    from app.market.sources import parse_sina_boards
+    from app.market.sources import parse_sina_boards, parse_sina_json
 
-    text = ('var S_Finance_bankuai_sinaindustry = {"new_blhy":"new_blhy,玻璃行业,19,13.06,0.07,0.54,100,200,sh600660,4.12,30.1,1.2,福耀玻璃",'
-            '"new_dlhy":"new_dlhy,电力行业,60,8.1,-0.1,-1.25,100,200,sh600900,-0.5,28.0,-0.1,长江电力"}')
-    rows = parse_sina_boards(text)
+    raw = ('[{cate_type:"0",category:"new_blhy",name:"玻璃行业",avg_changeratio:"0.0054",netamount:"3518957637.64",'
+           'ts_name:"福耀玻璃",ts_changeratio:"0.0412"},{cate_type:"0",category:"new_dlhy",name:"电力行业",'
+           'avg_changeratio:"-0.0125",netamount:"-120000000",ts_name:"长江电力",ts_changeratio:"-0.005"}]').encode("gbk")
+    rows = parse_sina_boards(parse_sina_json(raw))
     assert [r["name"] for r in rows] == ["玻璃行业", "电力行业"]
-    assert rows[0]["pct"] == pytest.approx(0.0054) and rows[0]["leader"] == "福耀玻璃" and rows[0]["source"] == "新浪"
-    assert parse_sina_boards(text, top=1, ascending=True)[0]["name"] == "电力行业"
+    assert rows[0]["pct"] == pytest.approx(0.0054) and rows[0]["inflow"] == pytest.approx(3518957637.64)
+    assert rows[0]["leader"] == "福耀玻璃" and rows[0]["source"] == "新浪" and rows[1]["inflow"] < 0
+    assert parse_sina_boards(parse_sina_json(raw), top=1, ascending=True)[0]["name"] == "电力行业"
+    assert parse_sina_json(b"null") == [] and parse_sina_json(b'[{"category":"x"}]') == [{"category": "x"}]
 
 
 def test_eastmoney_moves_to_another_host_when_one_cuts_off(monkeypatch):

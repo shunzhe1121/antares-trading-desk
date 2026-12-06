@@ -20,7 +20,7 @@ from .engine.margin import interest_paid, roll_forward
 from .engine.margin import ratios as margin_ratios
 from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
 from .market.provider import get_provider
-from .models import Account, AccountSnapshot, BoardDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
+from .models import Account, AccountSnapshot, BoardDay, BoardFlowDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
 from .clock import cn, now_cn, today_cn
 
 log = logging.getLogger(__name__)
@@ -1140,26 +1140,71 @@ FLOW_CURVES = 6  # boards with a minute curve on each side (most in, most out)
 
 
 def flows_payload(s: Session, user: User, level: str = "l2") -> dict:
-    """Main-force net inflow by board: today with minute curves for the ends, and 5 / 10-day totals. The
-    boards the user's holdings sit in are marked."""
+    """Net inflow by board: today with minute curves for the ends, and 5 / 10-day totals (from the site, else
+    summed from the days this app saved). The boards the user's holdings sit in are marked."""
     p = get_provider()
     rows = [b for b in p.boards(level) if b.get("inflow") is not None]
-    # holdings carry second-level industry tags, so only that level can mark them
-    held_boards = set(p.industries(list(held_names(s, user))).values()) if level == "l2" else set()
+    source = rows[0].get("source") if rows else None
+    day = market_day(s)
+    if day == now_cn().date() and now_cn().time() < time(9, 30):  # before the open the sites still show the last session
+        day = (trading_days(s, day - timedelta(days=14), day - timedelta(days=1)) or [day])[-1]
+    recorded = _fill_flow_totals(s, level, day, rows)
+    # holdings carry Eastmoney second-level industry tags, so only that level from that site can mark them
+    held_boards = set(p.industries(list(held_names(s, user))).values()) if level == "l2" and source == "东方财富" else set()
     by_today = sorted(rows, key=lambda b: b["inflow"], reverse=True)
     ends = by_today[:FLOW_CURVES] + [b for b in by_today[-FLOW_CURVES:] if b not in by_today[:FLOW_CURVES]]
     pick = lambda b: {"code": b["code"], "name": b["name"], "pct": b["pct"], "inflow": b["inflow"], "inflow5": b.get("inflow5"),  # noqa: E731
                       "inflow10": b.get("inflow10"), "held": b["name"] in held_boards}
+
     def top(key, rev):
         have = [b for b in rows if b.get(key) is not None]
         return [pick(b) for b in sorted(have, key=lambda b: b[key], reverse=rev)[:10]]
+
     return {
         "level": level,
-        "curves": [{**pick(b), "minutes": p.board_flow(b["code"])} for b in ends],
+        "source": source,
+        "recorded_days": recorded,
+        # minute curves exist only for Eastmoney boards
+        "curves": [{**pick(b), "minutes": p.board_flow(b["code"])} for b in ends if b["code"].startswith("BK")],
         "today": {"in": top("inflow", True), "out": top("inflow", False)},
         "days5": {"in": top("inflow5", True), "out": top("inflow5", False)},
         "days10": {"in": top("inflow10", True), "out": top("inflow10", False)},
     }
+
+
+def _fill_flow_totals(s: Session, level: str, day: date, rows: list[dict]) -> int:
+    """Fill inflow5 / inflow10 the site did not send from saved days (today's live figure stands for today).
+    A total needs every one of its days. Returns how many of the last 10 trading days are saved or live."""
+    days = trading_days(s, day - timedelta(days=25), day)[-10:]
+    if not days or not rows:
+        return 0
+    saved: dict[str, dict[date, float]] = defaultdict(dict)
+    for r in s.scalars(select(BoardFlowDay).where(BoardFlowDay.level == level, BoardFlowDay.day.in_(days))):
+        saved[r.code][r.day] = r.inflow
+    have_days = {d for per in saved.values() for d in per} | {day}
+    for b in rows:
+        per = {**saved.get(b["code"], {}), day: b["inflow"]}
+        for key, n in (("inflow5", 5), ("inflow10", 10)):
+            span = days[-n:]
+            if b.get(key) is None and len(span) == n and all(d in per for d in span):
+                b[key] = sum(per[d] for d in span)
+    return sum(d in have_days for d in days)
+
+
+def save_board_flows(s: Session, day: date) -> int:
+    """Save each level's final inflow for `day`, once, after the close: what _fill_flow_totals sums."""
+    if day > now_cn().date() or (day == now_cn().date() and now_cn().time() < time(15, 5)):
+        return 0
+    p = get_provider()
+    n = 0
+    for level in ("l1", "l2", "concept"):
+        if s.scalar(select(func.count()).select_from(BoardFlowDay).where(BoardFlowDay.level == level, BoardFlowDay.day == day)):
+            continue
+        rows = [b for b in p.boards(level) if b.get("inflow") is not None]
+        for b in rows:
+            s.add(BoardFlowDay(day=day, code=b["code"], level=level, inflow=b["inflow"]))
+        n += len(rows)
+    return n
 
 
 def _save_board_day(s: Session, day: date, boards: list[dict], level: str) -> None:
@@ -1195,6 +1240,7 @@ def snapshot_market(s: Session) -> dict:
     if l1:
         _save_board_day(s, day, l1, "l1")
         saved["boards"] = len(l1)
+    saved["board_flows"] = save_board_flows(s, day)
     s.flush()
 
     # Limit counts for past days the app did not see live (the site keeps a few weeks).

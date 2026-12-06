@@ -193,6 +193,8 @@ export type IntelHeat = { days: number; items: number; stocks: HeatRow[]; boards
 export type FlowBoard = { code: string; name: string; pct: number; inflow: number; inflow5: number | null; inflow10: number | null; held: boolean };
 export type IntelFlows = {
   level: "l1" | "l2" | "concept";
+  source: string | null;
+  recorded_days: number;
   curves: (FlowBoard & { minutes: [string, number][] })[];
   today: { in: FlowBoard[]; out: FlowBoard[] };
   days5: { in: FlowBoard[]; out: FlowBoard[] };

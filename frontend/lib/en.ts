@@ -731,4 +731,10 @@ export const EN: Record<string, string> = {
   "近期轮动": "Recent rotation",
   "一级行业，按近 5 日累计排序": "First-level industries, by the last 5 days",
   "主力净流入": "main-force net inflow",
+  "东方财富的行情接口现在连不上（请求多了会被它暂时限制，通常几小时内恢复）": "Eastmoney's quote service is not answering right now (it limits addresses that ask too often; this usually clears within a few hours)",
+  "一级行业的资金只有东方财富有，{why}": "Only Eastmoney has money flow for first-level industries. {why}",
+  "板块资金暂时取不到": "Sector money flow is unavailable for now",
+  "分钟曲线只有东方财富有，{why}，恢复后自动出现": "Only Eastmoney has the minute curves. {why}; they come back on their own",
+  "来源：新浪，按全部成交计算，和东方财富只算大单的主力净流入不是同一口径": "Source: Sina, counting all trades; not the same measure as Eastmoney's main-force (large orders only) inflow",
+  "这个来源不给 {n} 天合计。本机每天收盘后记一次当天数字，记满 {n} 个交易日后自动算出（已有 {k} 天）": "This source has no {n}-day totals. The app saves each day's figure after the close and adds them up once it has {n} trading days ({k} so far)",
 };

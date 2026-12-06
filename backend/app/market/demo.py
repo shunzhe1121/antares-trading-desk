@@ -8,6 +8,7 @@ import math
 import random
 from datetime import date, datetime, timedelta
 from ..clock import now_cn, today_cn
+from .sources import GLOBAL
 
 # Large, widely held names, so the demo reads naturally; prices and moves are invented.
 STOCKS = {
@@ -266,9 +267,8 @@ class DemoProvider:
 
     def global_quotes(self):
         r = _rng("global", self.m.days[-1])
-        base = [("100.SPX", "标普500", 6100), ("100.NDX", "纳斯达克", 21500), ("100.DJIA", "道琼斯", 44000), ("100.HSI", "恒生指数", 21000),
-                ("104.CN00Y", "A50期指", 13400), ("102.CL00Y", "原油", 71.5), ("101.GC00Y", "黄金", 2650), ("133.USDCNH", "离岸人民币", 7.21),
-                ("100.N225", "日经225", 39000), ("100.KS11", "韩国综指", 2550)]
+        start = {"SPX": 6100, "IXIC": 19500, "DJI": 44000, "HSI": 21000, "A50": 13400, "CL": 71.5, "GC": 2650, "CNH": 7.21, "N225": 39000, "KS11": 2550}
+        base = [(k, n, start[k]) for k, n, _ in GLOBAL]
         return [{"code": c, "name": n, "price": round(p * (1 + (m := r.gauss(0, 0.009))), 4 if p < 10 else 2), "pct": m,
                  "at": f"{self.m.days[-1].isoformat()} 15:00"} for c, n, p in base]
 

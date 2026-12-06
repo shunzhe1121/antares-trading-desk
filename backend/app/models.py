@@ -123,6 +123,20 @@ class EnvDay(Base):
     value: Mapped[float] = mapped_column(Float)
 
 
+class BoardFlowDay(Base):
+    """One board's net inflow on one trading day, saved after the close (shared market data). It sums the 5 /
+    10-day totals when the site that answered has none (Sina, or Eastmoney's delayed host). Codes keep the
+    sites apart: Eastmoney's BKxxxx count large orders only, Sina's new_xxx count all orders."""
+
+    __tablename__ = "board_flow_days"
+    __table_args__ = (UniqueConstraint("day", "code"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    code: Mapped[str] = mapped_column(String(24))
+    level: Mapped[str] = mapped_column(String(8), index=True)
+    inflow: Mapped[float] = mapped_column(Float)
+
+
 class BoardDay(Base):
     """One sector board's change on one trading day, for the rotation view (shared market data)."""
 

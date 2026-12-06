@@ -154,8 +154,16 @@ class OfflineProvider:
         return []
 
 
+def trading_now() -> bool:
+    """Inside a weekday A-share session, give or take a few minutes (holidays count as sessions: only pacing)."""
+    from ..clock import now_cn
+
+    t = now_cn()
+    return t.weekday() < 5 and (9, 15) <= (t.hour, t.minute) <= (15, 5)
+
+
 MARKET_LABELS = {"distribution": "涨跌分布", "pool": "涨跌停池", "boards": "板块", "board_history": "板块历史", "industries": "所属行业", "env": "市场环境", "turnover_history": "历史成交额", "board_flow": "板块资金",
-                 "global": "外盘", "news": "快讯", "board_names": "板块名称", "billboard": "龙虎榜", "moves": "盘口异动", "stock_margin": "个股两融",
+                 "global": "外盘", "global_more": "外盘 A50 / 离岸人民币", "news": "快讯", "board_names": "板块名称", "billboard": "龙虎榜", "moves": "盘口异动", "stock_margin": "个股两融",
                  "org_trades": "机构席位"}
 
 
@@ -219,7 +227,10 @@ class AkshareProvider:
         return self.market["board_flow"](code) or []
 
     def global_quotes(self) -> list[dict]:
-        return self.market["global"]() or []
+        from .sources import GLOBAL
+
+        got = {q["code"]: q for q in (self.market["global"]() or []) + (self.market["global_more"]() or [])}
+        return [got[k] for k, _, _ in GLOBAL if k in got]
 
     def board_names(self, codes: list[str]) -> dict[str, str]:
         return self.market["board_names"](codes) or {}
@@ -436,11 +447,13 @@ class GuardedProvider:
         return self._swr(f"boards:{level}:{top}:{ascending}", 180, lambda: self.inner.boards(level, top, ascending), [])
 
     def board_flow(self, code: str) -> list[tuple[str, float]]:
-        # asked only while the intel page is open, for a handful of boards; same 3-minute pace as boards
-        return self._swr(f"board_flow:{code}", 180, lambda: self.inner.board_flow(code), [])
+        # Asked only while the flow view is open, a dozen boards at a time, from Eastmoney's push2 hosts, which
+        # cut off a whole address that asks too often: every 10 minutes in the session, and once after it
+        # (a closed session's curve no longer changes).
+        return self._swr(f"board_flow:{code}", 600 if trading_now() else 6 * 3600, lambda: self.inner.board_flow(code), [])
 
     def global_quotes(self) -> list[dict]:
-        return self._swr("global", 60, self.inner.global_quotes, [])
+        return self._swr("global", 120, self.inner.global_quotes, [])
 
     def board_names(self, codes: list[str]) -> dict[str, str]:
         """Background job only (services.refresh_news learns names once per code)."""

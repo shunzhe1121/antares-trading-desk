@@ -13,6 +13,7 @@ import re
 import time
 from datetime import date, datetime, timedelta
 from typing import Callable
+from zoneinfo import ZoneInfo
 
 import httpx
 from ..clock import CN, now_cn, today_cn
@@ -364,21 +365,63 @@ def em_board_names(codes: list[str]) -> dict[str, str]:
     return out
 
 
-# Outside markets shown beside the A-share day (Eastmoney secids): US indices, Hong Kong, A50 futures,
-# crude, gold, offshore yuan, Japan, Korea.
-GLOBAL = [("100.SPX", "标普500"), ("100.NDX", "纳斯达克"), ("100.DJIA", "道琼斯"), ("100.HSI", "恒生指数"), ("104.CN00Y", "A50期指"),
-          ("102.CL00Y", "原油"), ("101.GC00Y", "黄金"), ("133.USDCNH", "离岸人民币"), ("100.N225", "日经225"), ("100.KS11", "韩国综指")]
+# Outside markets shown beside the A-share day: (key, name, Tencent code). Tencent answers all of them in one
+# request and sits outside Eastmoney's address cut-offs (push2 drops whole addresses that ask too often);
+# A50 futures and the offshore yuan only Eastmoney carries, so they show whenever it answers.
+GLOBAL = [("SPX", "标普500", "usINX"), ("IXIC", "纳斯达克", "usIXIC"), ("DJI", "道琼斯", "usDJI"), ("HSI", "恒生指数", "hkHSI"),
+          ("A50", "A50期指", None), ("CL", "原油", "hf_CL"), ("GC", "黄金", "hf_GC"), ("CNH", "离岸人民币", None),
+          ("N225", "日经225", "gzN225"), ("KS11", "韩国综指", "gzKS11")]
+EM_GLOBAL = {"A50": "104.CN00Y", "CNH": "133.USDCNH"}
+US_EAST = ZoneInfo("America/New_York")
+
+
+def tencent_global() -> list[dict]:
+    """Outside markets from Tencent's quote line. Three layouts share it: `us`/`hk` (fields split by ~, price 3,
+    time 30, pct 32), `hf_` futures (split by commas: price 0, prev close 7, time 6, date 12) and `gz` world
+    indices (code~name~time~price~change~pct)."""
+    names = {tc: (k, n) for k, n, tc in GLOBAL if tc}
+    r = _get("https://qt.gtimg.cn/q=" + ",".join(names))
+    got: dict[str, dict] = {}
+    for m in re.finditer(r'v_(\w+)="([^"]*)"', r.content.decode("gbk", "replace")):
+        tc, body = m.group(1), m.group(2)
+        if tc not in names:
+            continue
+        key, name = names[tc]
+        price = pct = at = None
+        if tc.startswith("hf_"):
+            f = body.split(",")
+            if len(f) >= 13 and (price := _num(f[0])) is not None:
+                prev = _num(f[7])
+                pct = price / prev - 1 if prev else _pct(f[1])
+                at = f"{f[12]} {f[6][:5]}"
+        elif tc.startswith("gz"):
+            f = body.split("~")
+            if len(f) >= 6 and (price := _num(f[3])) is not None:
+                pct, at = _pct(f[5]), f[2][:16]
+        else:
+            f = body.split("~")
+            if len(f) >= 33 and (price := _num(f[3])) is not None:
+                pct, at = _pct(f[32]), f[30].replace("/", "-")[:16]
+                if tc.startswith("us") and at:  # US quotes carry New York time; show Beijing time like the rest
+                    try:
+                        at = datetime.strptime(at, "%Y-%m-%d %H:%M").replace(tzinfo=US_EAST).astimezone(CN).strftime("%Y-%m-%d %H:%M")
+                    except ValueError:
+                        pass
+        if price is not None:
+            got[key] = {"code": key, "name": name, "price": price, "pct": pct, "at": at or None}
+    return [got[k] for k, _, _ in GLOBAL if k in got]
 
 
 def em_global() -> list[dict]:
-    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f13,f2,f3,f124", secids=",".join(c for c, _ in GLOBAL))
+    """The outside markets only Eastmoney carries (EM_GLOBAL)."""
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f13,f2,f3,f124", secids=",".join(EM_GLOBAL.values()))
     rows = {f"{x.get('f13')}.{x.get('f12')}": x for x in ((r.json().get("data") or {}).get("diff") or [])}
     out = []
-    for secid, name in GLOBAL:
-        x = rows.get(secid)
+    for key, name, _ in GLOBAL:
+        x = rows.get(EM_GLOBAL.get(key, ""))
         if x and (p := _num(x.get("f2"))) is not None:
             at = _int(x.get("f124"))
-            out.append({"code": secid, "name": name, "price": p, "pct": _pct(x.get("f3")),
+            out.append({"code": key, "name": name, "price": p, "pct": _pct(x.get("f3")),
                         "at": datetime.fromtimestamp(at, CN).strftime("%Y-%m-%d %H:%M") if at else None})
     return out
 
@@ -491,33 +534,56 @@ def sina_news(pages: int = 1, size: int = 100) -> list[dict]:
     return out
 
 
-SINA_BOARDS = {"l2": ("https://vip.stock.finance.sina.com.cn/q/view/newSinaHy.php", {}),
-               "concept": ("https://money.finance.sina.com.cn/q/view/newFLJK.php", {"param": "class"})}
+SINA_FENLEI = {"l2": 0, "concept": 1}  # Sina's own industries (about 50) and its concept boards
+SINA_FLOW_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_bkzj_bk"
 
 
 def sina_boards(level: str, top: int | None = None, ascending: bool = False) -> list[dict]:
-    """Sina's own industry boards (about 50) and concept boards, one request each. Its industries are not the
-    Shenwan-style tree Eastmoney uses, so this stands in only for l2 and concepts, never for l1 (whose daily
-    changes are saved for the rotation chart and must stay one classification)."""
-    if level not in SINA_BOARDS:
+    """Sina's industry and concept boards with today's change and net inflow, from its money-flow list. Its
+    industries are not the Shenwan-style tree Eastmoney uses, so this stands in only for l2 and concepts,
+    never for l1 (whose daily changes are saved for the rotation chart and must stay one classification).
+    Its inflow counts all orders, not only large ones, so it is a different measure from Eastmoney's."""
+    if level not in SINA_FENLEI:
         return []
-    url, params = SINA_BOARDS[level]
-    r = _get(url, headers={**HEADERS, "Referer": "https://finance.sina.com.cn/"}, **params)
-    r.encoding = "gbk"
-    return parse_sina_boards(r.text, top, ascending)
+    rows: list = []
+    for page in range(1, 6):
+        r = _get(SINA_FLOW_URL, headers={**HEADERS, "Referer": "https://vip.stock.finance.sina.com.cn/moneyflow/"},
+                 page=page, num=100, sort="netamount", asc=0, fenlei=SINA_FENLEI[level])
+        part = parse_sina_json(r.content)
+        rows += part
+        if len(part) < 100:
+            break
+    return parse_sina_boards(rows, top, ascending)
 
 
-def parse_sina_boards(text: str, top: int | None = None, ascending: bool = False) -> list[dict]:
-    """`var x = {"label":"label,name,count,avg price,change,pct%,volume,amount,leader code,leader pct%,price,change,leader name", ...}`"""
-    import json
-
-    out = []
-    for row in json.loads(text[text.find("{"):text.rfind("}") + 1]).values():
-        f = str(row).split(",")
-        if len(f) < 13 or (pct := _pct(f[5])) is None:
+def parse_sina_json(content: bytes) -> list:
+    """Sina's json_v2 lists: strict JSON or JavaScript with bare keys, in UTF-8 or GBK; `null` when empty."""
+    text = ""
+    for enc in ("utf-8", "gb18030"):
+        try:
+            text = content.decode(enc)
+            break
+        except UnicodeDecodeError:
             continue
-        out.append({"code": f[0], "name": f[1], "pct": pct, "inflow": None, "up": None, "down": None,
-                    "leader": f[12] or None, "leader_pct": _pct(f[9]), "source": "新浪"})
+    text = text.strip()
+    if not text or text == "null":
+        return []
+    try:
+        data = json.loads(text)
+    except ValueError:
+        data = json.loads(re.sub(r'([{,])\s*([A-Za-z_]\w*)\s*:', r'\1"\2":', text))
+    return data if isinstance(data, list) else []
+
+
+def parse_sina_boards(rows: list, top: int | None = None, ascending: bool = False) -> list[dict]:
+    """[{category, name, avg_changeratio (a fraction), netamount (yuan), ts_name, ts_changeratio}, ...]"""
+    out = []
+    for x in rows:
+        if not isinstance(x, dict) or (pct := _float(x.get("avg_changeratio"))) is None or not x.get("category"):
+            continue
+        out.append({"code": str(x["category"]), "name": x.get("name") or "", "pct": pct, "inflow": _float(x.get("netamount")),
+                    "inflow5": None, "inflow10": None, "up": None, "down": None,
+                    "leader": x.get("ts_name") or None, "leader_pct": _float(x.get("ts_changeratio")), "source": "新浪"})
     out.sort(key=lambda b: b["pct"], reverse=not ascending)
     return out[:top] if top is not None else out
 
@@ -675,7 +741,8 @@ def market_chains() -> dict[str, Chain]:
         "env": Chain([Source("中证指数 / 东方财富", lambda key, start: ENV_SERIES[key](start))]),
         "turnover_history": Chain([Source("东方财富", em_turnover_history)]),
         "board_flow": Chain([Source("东方财富", em_board_flow)]),
-        "global": Chain([Source("东方财富", em_global)]),
+        "global": Chain([Source("腾讯", tencent_global)]),
+        "global_more": Chain([Source("东方财富", em_global)]),
         "board_names": Chain([Source("东方财富", em_board_names)]),
         "news": Chain([Source("东方财富", em_news), Source("新浪", sina_news)]),
         "billboard": Chain([Source("东方财富", em_billboard)]),
