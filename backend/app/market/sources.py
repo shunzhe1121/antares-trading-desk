@@ -212,9 +212,13 @@ def _pct(v) -> float | None:
 
 
 def em_indices() -> dict:
+    """Index levels, up / down counts, 两市成交额, and `day`: the trading day the figures belong to (from the
+    quote time), so a pre-open answer or an old saved copy is never filed as today's."""
     wanted = {c: m for c, m, _ in INDICES} | {c: m for c, m in BREADTH}
-    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f3,f6,f104,f105,f106", secids=",".join(f"{m}.{c}" for c, m in wanted.items()))
+    r = _em("/api/qt/ulist.np/get", fltt=2, invt=2, fields="f12,f14,f2,f3,f6,f104,f105,f106,f124", secids=",".join(f"{m}.{c}" for c, m in wanted.items()))
     rows = {str(x.get("f12")): x for x in ((r.json().get("data") or {}).get("diff") or [])}
+    stamps = [t for x in rows.values() if (t := _int(x.get("f124")))]
+    day = datetime.fromtimestamp(max(stamps), CN).date().isoformat() if stamps else None
     indices = []
     for code, _, name in INDICES:
         x = rows.get(code)
@@ -225,7 +229,7 @@ def em_indices() -> dict:
     if all(u is not None and d is not None for u, d, _ in counts):
         breadth = {"up": sum(u for u, _, _ in counts), "down": sum(d for _, d, _ in counts), "flat": sum(f or 0 for _, _, f in counts)}
     amounts = [_num(rows.get(c, {}).get("f6")) for c in TURNOVER]
-    return {"indices": indices, "breadth": breadth, "turnover": sum(amounts) if all(amounts) else None, "source": "东方财富"} if indices else {}
+    return {"indices": indices, "breadth": breadth, "turnover": sum(amounts) if all(amounts) else None, "day": day, "source": "东方财富"} if indices else {}
 
 
 def em_turnover_history(start: date, end: date) -> dict[date, float]:
@@ -266,7 +270,9 @@ def tencent_indices() -> dict:
             indices.append({"code": code, "name": name, "price": p, "pct": (p / pc - 1) if pc else 0.0})
     amounts = [_num(got[c][37]) if c in got else None for c in TURNOVER]
     turnover = sum(amounts) * 10_000 if all(amounts) else None  # field 37 is in 万元
-    return {"indices": indices, "breadth": None, "turnover": turnover, "source": "腾讯"} if indices else {}
+    stamps = [f[30][:8] for f in got.values() if len(f[30]) >= 8 and f[30][:8].isdigit()]  # yyyymmddHHMMSS
+    day = f"{max(stamps)[:4]}-{max(stamps)[4:6]}-{max(stamps)[6:8]}" if stamps else None
+    return {"indices": indices, "breadth": None, "turnover": turnover, "day": day, "source": "腾讯"} if indices else {}
 
 
 def em_distribution() -> dict[int, int]:

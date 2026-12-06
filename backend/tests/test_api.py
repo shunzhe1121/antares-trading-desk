@@ -1,9 +1,11 @@
 import json
+from datetime import datetime, time
 
 from fastapi.testclient import TestClient
 
-from .conftest import FakeProvider, weekdays
 from app.clock import today_cn
+
+from .conftest import FakeProvider, weekdays
 
 
 def test_end_to_end_import_dashboard_rules_and_signals(app_env, monkeypatch):
@@ -121,7 +123,7 @@ class FakeMarket(FakeProvider):
         self.board_calls = 0
 
     def indices(self):
-        return {"indices": [{"code": "000001", "name": "上证指数", "price": 3600.0, "pct": 0.012}], "breadth": {"up": 3000, "down": 2000, "flat": 100}, "turnover": 1.5e12, "source": "fake"}
+        return {"indices": [{"code": "000001", "name": "上证指数", "price": 3600.0, "pct": 0.012}], "breadth": {"up": 3000, "down": 2000, "flat": 100}, "turnover": 1.5e12, "day": self.days[-1].isoformat(), "source": "fake"}
 
     def distribution(self):
         return {11: 60, 5: 400, 0: 30, -3: 800, -11: 5}
@@ -151,7 +153,10 @@ class FakeMarket(FakeProvider):
         return {d: 1.2e12 for d in self.days if start <= d <= end}
 
 
-def test_market_mood_boards_and_rotation(app_env):
+def test_market_mood_boards_and_rotation(app_env, monkeypatch):
+    from app import services as _services
+
+    monkeypatch.setattr(_services, "now_cn", lambda: datetime.combine(today_cn(), time(20, 0)))  # after the close
     days = weekdays(today_cn(), 30)
     closes = {"601318": {d: 40.0 for d in days}, "510300": {d: 4.0 for d in days}}
     fake = FakeMarket(closes, days)
@@ -489,3 +494,47 @@ def test_broker_margin_figures_anchor_the_debt_and_survive_a_sync(app_env):
         c.post("/api/import", files={"file": ("snap.json", json.dumps(snap).encode(), "application/json")})
         assert c.get("/api/positions").json()["margin"]["liability"] == 40000
         assert c.post("/api/margin/snapshot", json={"liability": 40000, "maintenance_ratio": 0.9}).status_code == 400
+
+
+def test_mood_history_keeps_only_closed_days_and_repairs_bad_ones(app_env, monkeypatch):
+    """A day is saved once it has closed and the site's figures are about it; saved days that were cut short
+    (mid-session) or copied from a stale answer are re-checked against the daily bars."""
+    from app import db, services
+    from app.models import MarketDay
+
+    days = weekdays(today_cn(), 30)
+    fake = FakeMarket({"601318": {d: 40.0 for d in days}}, days)
+    app_env.set_provider(fake)
+    last = days[-1]
+
+    def at(hh, mm):
+        return lambda: datetime.combine(last, time(hh, mm))
+
+    with db.session_scope() as s:
+        services.trading_days(s, days[0], last)  # calendar in place
+        s.add(MarketDay(day=days[-3], turnover=9e11, up=1000, zt=3, dt=1, zb=1, max_streak=3))  # saved mid-session
+        s.add(MarketDay(day=days[-2], turnover=9e11, up=1200, zt=3, dt=1, zb=1, max_streak=3))  # a stale copy of it
+
+    monkeypatch.setattr(services, "now_cn", at(10, 30))
+    services._repaired_on = None
+    with db.session_scope() as s:
+        first = services.snapshot_market(s)
+        assert not first["mood"] and s.get(MarketDay, last) is None  # still trading: nothing saved for today
+        a, b = s.get(MarketDay, days[-3]), s.get(MarketDay, days[-2])
+        assert a.turnover == b.turnover == 1.2e12 and a.up is None and b.up is None  # up counts went with the bad turnover
+        assert first["repaired"] == 2
+
+    monkeypatch.setattr(services, "now_cn", at(15, 30))
+    live = fake.indices
+    stale = {**live(), "day": days[-2].isoformat()}  # the site still answers with the last session
+    monkeypatch.setattr(fake, "indices", lambda: stale)
+    with db.session_scope() as s:
+        services.snapshot_market(s)
+        row = s.get(MarketDay, last)
+        assert row.zt == 3 and row.up is None and row.turnover is None  # limit pools are dated; index figures were not today's
+
+    monkeypatch.setattr(fake, "indices", live)
+    with db.session_scope() as s:
+        services.snapshot_market(s)
+        row = s.get(MarketDay, last)
+        assert row.up == 3000 and row.turnover == 1.5e12

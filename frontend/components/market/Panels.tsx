@@ -46,8 +46,30 @@ function Mini({ label, days, get, show, now }: { label: string; days: MoodDay[];
   );
 }
 
+/** The saved days hold closed sessions only; while a day is still trading its live figures stand in as the
+ *  last bar, so the bar and the big number above it are the same reading. */
+function withToday(saved: MoodDay[], mood?: MarketMood): MoodDay[] {
+  if (!mood || (saved.length && saved[saved.length - 1].day >= mood.day)) return saved;
+  const L = mood.limits;
+  const ours = mood.data_day === mood.day; // before the open the index figures are still the last session's
+  if (!L && !ours) return saved;
+  const today: MoodDay = {
+    day: mood.day,
+    up: ours ? mood.breadth?.up ?? null : null,
+    down: ours ? mood.breadth?.down ?? null : null,
+    flat: ours ? mood.breadth?.flat ?? null : null,
+    turnover: ours ? mood.turnover : null,
+    zt: L?.zt ?? null,
+    dt: L?.dt ?? null,
+    zb: L?.zb ?? null,
+    max_streak: L?.max_streak ?? null,
+    seal_rate: L?.seal_rate ?? null,
+  };
+  return [...saved, today].slice(-Math.max(saved.length, 1));
+}
+
 export function MoodTrend({ history, mood }: { history: MarketHistory; mood?: MarketMood }) {
-  const days = history.mood;
+  const days = withToday(history.mood, mood);
   if (!days.length) return <p className="text-[13px] text-ink-3">{t("还没有记录")}</p>;
   const L = mood?.limits;
   return (

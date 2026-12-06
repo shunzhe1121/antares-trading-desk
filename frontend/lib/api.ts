@@ -132,6 +132,7 @@ export type MarketMood = {
   indices: IndexQuote[];
   breadth: { up: number; down: number; flat: number } | null;
   turnover: number | null;
+  data_day: string | null; // the day the index figures are about: before the open, still the last session's
   source: string | null;
   distribution: { key: number; label: string; count: number }[];
   saved_at: string | null; // set when the site is down and these are the last numbers kept on disk

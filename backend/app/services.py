@@ -8,20 +8,39 @@ import time as _time
 from bisect import bisect_left
 from collections import Counter, defaultdict
 from datetime import date, datetime, time, timedelta
+from itertools import pairwise
 
-from sqlalchemy import delete, event as sa_event, func, or_, select
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy import event as sa_event
 from sqlalchemy.orm import Session
 
+from .clock import cn, now_cn, today_cn
 from .config import get_settings
 from .engine import leaks, mood, review
-from .engine.ledger import Fill, LedgerState, daily_pnl, day_pnl_by_code, replay
 from .engine.benchmark import versus_benchmark
+from .engine.ledger import Fill, LedgerState, daily_pnl, day_pnl_by_code, replay
 from .engine.margin import interest_paid, roll_forward
 from .engine.margin import ratios as margin_ratios
-from .importers.common import REPO_KIND, TRADE_KINDS, NormalizedRow, is_repo, match_names
+from .importers.common import (
+    REPO_KIND,
+    TRADE_KINDS,
+    NormalizedRow,
+    is_repo,
+    match_names,
+)
 from .market.provider import get_provider
-from .models import Account, AccountSnapshot, BoardDay, BoardFlowDay, DailyReview, MarketDay, PriceBar, SecurityName, Trade, User
-from .clock import cn, now_cn, today_cn
+from .models import (
+    Account,
+    AccountSnapshot,
+    BoardDay,
+    BoardFlowDay,
+    DailyReview,
+    MarketDay,
+    PriceBar,
+    SecurityName,
+    Trade,
+    User,
+)
 
 log = logging.getLogger(__name__)
 
@@ -797,6 +816,7 @@ def market_mood(s: Session) -> dict:
         "indices": idx.get("indices", []),
         "breadth": idx.get("breadth"),
         "turnover": idx.get("turnover"),
+        "data_day": idx.get("day"),  # the day the index figures are about (the last session's before the open)
         "source": idx.get("source"),
         "distribution": mood.distribution(p.distribution()),
         "limits": limits,
@@ -1089,13 +1109,14 @@ def billboard_payload(s: Session, user: User) -> dict:
 
 def keyword_counts(s: Session, user: User) -> list[dict]:
     """How many news items each of the user's keywords appeared in over 24 hours and 7 days."""
-    from .models import AlertRule as Rule, NewsItem
+    from .models import AlertRule as Rule
+    from .models import NewsItem
 
     now = now_cn().replace(tzinfo=None)
     out = []
     for r in s.scalars(select(Rule).where(Rule.user_id == user.id, Rule.kind == "NEWS_KEYWORD").order_by(Rule.id)):
         hit = or_(NewsItem.title.contains(r.note), NewsItem.body.contains(r.note))
-        count = lambda days: s.scalar(select(func.count()).select_from(NewsItem).where(hit, NewsItem.at >= now - timedelta(days=days)))  # noqa: E731
+        count = lambda days: s.scalar(select(func.count()).select_from(NewsItem).where(hit, NewsItem.at >= now - timedelta(days=days)))
         out.append({"id": r.id, "word": r.note, "enabled": r.enabled, "day": count(1), "week": count(7)})
     return out
 
@@ -1153,7 +1174,7 @@ def flows_payload(s: Session, user: User, level: str = "l2") -> dict:
     held_boards = set(p.industries(list(held_names(s, user))).values()) if level == "l2" and source == "东方财富" else set()
     by_today = sorted(rows, key=lambda b: b["inflow"], reverse=True)
     ends = by_today[:FLOW_CURVES] + [b for b in by_today[-FLOW_CURVES:] if b not in by_today[:FLOW_CURVES]]
-    pick = lambda b: {"code": b["code"], "name": b["name"], "pct": b["pct"], "inflow": b["inflow"], "inflow5": b.get("inflow5"),  # noqa: E731
+    pick = lambda b: {"code": b["code"], "name": b["name"], "pct": b["pct"], "inflow": b["inflow"], "inflow5": b.get("inflow5"),
                       "inflow10": b.get("inflow10"), "held": b["name"] in held_boards}
 
     def top(key, rev):
@@ -1207,6 +1228,50 @@ def save_board_flows(s: Session, day: date) -> int:
     return n
 
 
+def _repair_mood_days(s: Session, p, day: date) -> tuple[int, int]:
+    """Re-check the saved days before `day` against what the sites keep: limit counts from the dated pools,
+    两市成交额 from the composites' daily bars (two requests cover all days; missing days are filled in).
+    Returns (days corrected, turnover days filled). A day whose turnover was wrong (saved
+    mid-session or from a stale answer) loses its up / down counts too, which were saved with it and have
+    no history source to re-check against. Two days with the very same turnover are a stale copy as well."""
+    past = trading_days(s, day - timedelta(days=MOOD_DAYS * 2), day - timedelta(days=1))[-MOOD_DAYS:]
+    rows = {r.day: r for r in s.scalars(select(MarketDay).where(MarketDay.day.in_(past)))} if past else {}
+    fixed = filled = 0
+
+    def forget(r: MarketDay) -> None:
+        nonlocal fixed
+        r.turnover = r.up = r.down = r.flat = None
+        fixed += 1
+
+    for a, b in pairwise(past):
+        if a in rows and b in rows and rows[b].turnover is not None and rows[a].turnover == rows[b].turnover:
+            forget(rows[b])
+    bars = p.turnover_history(past[0], past[-1]) if past else {}
+    for d, amount in bars.items():
+        if d not in past:
+            continue
+        r = rows.get(d)
+        if r is None:
+            r = rows[d] = MarketDay(day=d)
+            s.add(r)
+        if r.turnover is None:
+            r.turnover = amount
+            filled += 1
+        elif abs(r.turnover / amount - 1) > 0.005:
+            forget(r)
+            r.turnover = amount
+    for d in past[-10:]:  # the last two weeks' limit pools, which a mid-session save may have cut short
+        zt_d = p.limit_pool("zt", d)
+        r = rows.get(d)
+        if not zt_d or r is None:
+            continue
+        lim = mood.limit_summary(zt_d, p.limit_pool("dt", d), p.limit_pool("zb", d))
+        if (r.zt, r.dt, r.zb, r.max_streak) != (lim["zt"], lim["dt"], lim["zb"], lim["max_streak"]):
+            r.zt, r.dt, r.zb, r.max_streak = lim["zt"], lim["dt"], lim["zb"], lim["max_streak"]
+            fixed += 1
+    return fixed, filled
+
+
 def _save_board_day(s: Session, day: date, boards: list[dict], level: str) -> None:
     have = {b.code: b for b in s.scalars(select(BoardDay).where(BoardDay.day == day, BoardDay.level == level))}
     for b in boards:
@@ -1217,31 +1282,48 @@ def _save_board_day(s: Session, day: date, boards: list[dict], level: str) -> No
             s.add(BoardDay(day=day, code=b["code"], name=b["name"], level=level, pct=b["pct"]))
 
 
+DAY_CLOSED_AT = time(15, 5)  # a trading day's figures are final from here; before it they are still moving
+
+
+def day_closed(day: date) -> bool:
+    now = now_cn()
+    return day < now.date() or now.time() >= DAY_CLOSED_AT
+
+
+_repaired_on: date | None = None  # the market day whose past weeks were last re-checked
+
+
 def snapshot_market(s: Session) -> dict:
-    """Save today's mood and first-level board changes (called during the session and after the close),
-    then fill in what the sites still have for the past few weeks."""
+    """Save a trading day's mood and first-level board changes once it has closed, then fill in and re-check
+    what the sites still have for the past few weeks. Nothing is saved for a day still trading: a value kept
+    from mid-session (the computer slept, the app stopped) would stay as the day's figure for good. The page
+    shows today's live values next to the saved days instead."""
+    global _repaired_on
     p = get_provider()
     day = market_day(s)
-    saved = {"day": day.isoformat(), "mood": False, "boards": 0, "backfill_days": 0, "backfill_boards": 0}
-    idx = p.indices()
-    zt = p.limit_pool("zt", day)
-    row = s.get(MarketDay, day) or MarketDay(day=day)
-    if idx.get("breadth"):
-        row.up, row.down, row.flat = idx["breadth"]["up"], idx["breadth"]["down"], idx["breadth"]["flat"]
-    if idx.get("turnover"):
-        row.turnover = idx["turnover"]
-    if zt:
-        lim = mood.limit_summary(zt, p.limit_pool("dt", day), p.limit_pool("zb", day))
-        row.zt, row.dt, row.zb, row.max_streak = lim["zt"], lim["dt"], lim["zb"], lim["max_streak"]
-    if idx or zt:
-        s.merge(row)
-        saved["mood"] = True
+    saved = {"day": day.isoformat(), "mood": False, "boards": 0, "backfill_days": 0, "backfill_boards": 0, "repaired": 0}
     l1 = p.boards("l1")
-    if l1:
-        _save_board_day(s, day, l1, "l1")
-        saved["boards"] = len(l1)
-    saved["board_flows"] = save_board_flows(s, day)
-    s.flush()
+    if day_closed(day):
+        idx = p.indices()
+        # the answer must be about this day: before the open, or from the copy kept on disk, it is the last one's
+        fresh = idx.get("day") == day.isoformat() and not _saved_at(p, "indices")
+        zt = p.limit_pool("zt", day)
+        row = s.get(MarketDay, day) or MarketDay(day=day)
+        if fresh and idx.get("breadth"):
+            row.up, row.down, row.flat = idx["breadth"]["up"], idx["breadth"]["down"], idx["breadth"]["flat"]
+        if fresh and idx.get("turnover"):
+            row.turnover = idx["turnover"]
+        if zt:
+            lim = mood.limit_summary(zt, p.limit_pool("dt", day), p.limit_pool("zb", day))
+            row.zt, row.dt, row.zb, row.max_streak = lim["zt"], lim["dt"], lim["zb"], lim["max_streak"]
+        if fresh or zt:
+            s.merge(row)
+            saved["mood"] = True
+        if l1 and not _saved_at(p, "boards:l1:None:False"):
+            _save_board_day(s, day, l1, "l1")
+            saved["boards"] = len(l1)
+        saved["board_flows"] = save_board_flows(s, day)
+        s.flush()
 
     # Limit counts for past days the app did not see live (the site keeps a few weeks).
     past = [d for d in trading_days(s, day - timedelta(days=MOOD_DAYS * 2), day - timedelta(days=1))][-MOOD_DAYS:]
@@ -1256,15 +1338,14 @@ def snapshot_market(s: Session) -> dict:
         s.merge(old)
         saved["backfill_days"] += 1
 
-    # Turnover for past days the app did not see live (two daily-bar requests cover them all).
-    short = [d for d in past if d not in set(s.scalars(select(MarketDay.day).where(MarketDay.day.in_(past), MarketDay.turnover.is_not(None))))]
-    if short:
-        for d, amount in p.turnover_history(min(short), max(short)).items():
-            if d in short:
-                old = s.get(MarketDay, d) or MarketDay(day=d)
-                old.turnover = amount
-                s.merge(old)
-                saved["backfill_turnover"] = saved.get("backfill_turnover", 0) + 1
+    # Past days (all closed): fill in and re-check turnover, re-check limit counts. Once per market day.
+    if _repaired_on != day:
+        fixed, filled = _repair_mood_days(s, p, day)
+        saved["repaired"] = fixed
+        if filled:
+            saved["backfill_turnover"] = filled
+        _repaired_on = day
+        s.flush()
 
     # Board history for the rotation matrix, once: one request per first-level board.
     have_days = s.scalar(select(func.count(func.distinct(BoardDay.day))).where(BoardDay.level == "l1")) or 0
